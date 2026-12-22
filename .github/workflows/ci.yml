@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [master, 'release-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (Dart ${{ matrix.sdk }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported SDK and the newest stable one.
+        sdk: ['3.14.0', stable]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ matrix.sdk }}
+      - run: dart pub get
+      - run: dart analyze --fatal-infos
+      - run: dart test
+      - run: dart run example/example.dart
+
+  quality:
+    name: format, web, docs and score
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - name: Test in Chrome, compiled to JavaScript and to WebAssembly
+        run: dart test -p chrome -c dart2js,dart2wasm
+      - run: dart doc --dry-run
+      - run: dart pub publish --dry-run
+      - name: Check the pub.dev score
+        run: |
+          dart pub global activate pana
+          dart pub global run pana --no-warning --exit-code-threshold 0 .
