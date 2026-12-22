@@ -1,3 +1,9 @@
+## Unreleased
+
+* Added a dependency on [ktx](https://pub.dev/packages/ktx), whose collection
+  operators now build the hints and paths of error messages. The API and the
+  messages are unchanged. The package no longer has zero dependencies.
+
 ## 2.0.0
 
 A rewrite for modern Dart. The model is the same, modules composed into a tree

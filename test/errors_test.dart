@@ -268,6 +268,90 @@ void main() {
     });
   });
 
+  group('a long path', () {
+    /// Resolves `steps` factories that lead to a missing [Clock].
+    ResolutionError failAfter(int steps) {
+      final component = Component([
+        Module((r) {
+          for (var step = 1; step < steps; step++) {
+            r.factory<Node>(
+              (c) => Node(c.resolve<Node>(named: step + 1)),
+              named: step,
+            );
+          }
+          r.factory<Node>((c) {
+            c.resolve<Clock>();
+            return Node(null);
+          }, named: steps);
+        }),
+      ]);
+      try {
+        component.resolve<Node>(named: 1);
+      } on ResolutionError catch (error) {
+        return error;
+      }
+      fail('Clock is not registered');
+    }
+
+    String nodes(int first, int last) =>
+        [for (var step = first; step <= last; step++) 'Node (named: $step)']
+            .join(' -> ');
+
+    test('is spelled out up to 12 steps', () {
+      final error = failAfter(11);
+
+      expect(
+        error.message,
+        'No registration for Clock.\n  path: ${nodes(1, 11)} -> Clock',
+      );
+      expect(error.path, hasLength(12));
+    });
+
+    test('is shortened to the last 12 steps, but only in the message', () {
+      final error = failAfter(12);
+
+      expect(
+        error.message,
+        'No registration for Clock.\n  path: ... -> ${nodes(2, 12)} -> Clock',
+      );
+      expect(error.path, hasLength(13));
+      expect(error.path.first, (type: Node, named: 1));
+      expect(error.path.last, (type: Clock, named: null));
+    });
+  });
+
+  test('only the most specific hint is given', () {
+    final app = Component([
+      Module((r) {
+        r.value<Clock>(Clock(), named: 'utc');
+        r.singleton<PriceCalculator>((c) => PriceCalculator(c()));
+        r.factory<CartService>((c) => CartService(c()));
+      }),
+    ]);
+
+    expect(
+      () => app.resolve<CartService>(),
+      throwsA(
+        resolutionError(
+          'No registration for Clock.\n'
+          '  path: CartService -> PriceCalculator -> Clock\n'
+          '  hint: Clock is registered named utc.',
+        ),
+      ),
+    );
+    expect(
+      () => app.bind<Clock>(Clock()).resolve<CartService>(),
+      throwsA(
+        resolutionError(
+          allOf(
+            contains('hint: Clock is available where the resolution started'),
+            isNot(contains('named utc')),
+          ),
+        ),
+      ),
+    );
+  });
+
   test('a runaway recursion is stopped', () {
     final component = Component([
       Module((r) {

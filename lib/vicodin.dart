@@ -23,12 +23,14 @@
 /// * [Registrar.singleton] builds one instance for the component that imports
 ///   the module, shared with all of its children.
 ///
-/// The container has no global state, no code generation, no reflection and
-/// no dependencies, so it works the same on the Dart VM, Flutter, the web and
+/// The container has no global state, no code generation and no reflection. It
+/// is pure Dart, so it works the same on the Dart VM, Flutter, the web and
 /// WebAssembly.
 library;
 
 import 'dart:async';
+
+import 'package:ktx/collections.dart';
 
 part 'src/component.dart';
 part 'src/errors.dart';

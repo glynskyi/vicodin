@@ -485,39 +485,52 @@ final class Component implements Resolver {
         '() => c.resolve<T>() instead of the instance.',
   );
 
-  ResolutionError _missing(_Key key, _Frame? via) {
-    String? hint;
-    if (via?.binding case _Factory(key: final owner, :final arg?)
-        when (arg, null) == key) {
-      hint =
-          '${_label(owner)} takes an argument. Resolve it with '
-          'resolveWith<${owner.$1}, $arg>(...).';
+  /// Reports that nothing is registered for [key], with the most specific hint
+  /// that applies.
+  ResolutionError _missing(_Key key, _Frame? via) => _failure(
+    'No registration for ${_label(key)}.',
+    key,
+    via,
+    _argumentHint(key, via) ??
+        via?.chain.firstNotNullOfOrNull((frame) => _narrowedHint(key, frame)) ??
+        _qualifierHint(key),
+  );
+
+  /// Applies when [key] is the argument of the `factoryWith` being built.
+  static String? _argumentHint(_Key key, _Frame? via) => switch (via?.binding) {
+    _Factory(key: final owner, :final arg?) when (arg, null) == key =>
+      '${_label(owner)} takes an argument. Resolve it with '
+          'resolveWith<${owner.$1}, $arg>(...).',
+    _ => null,
+  };
+
+  /// Applies when [key] was visible to whoever asked for [frame], but not to
+  /// the component that caches it.
+  static String? _narrowedHint(_Key key, _Frame frame) {
+    if (identical(frame.requester, frame.component) ||
+        frame.requester._find(key, checked: false) == null) {
+      return null;
     }
-    for (var frame = via; hint == null && frame != null; frame = frame.parent) {
-      if (!identical(frame.requester, frame.component) &&
-          frame.requester._find(key, checked: false) != null) {
-        hint =
-            '${_label(key)} is available where the resolution started, but '
-            '${_label(frame.binding.key)} is cached by a component that '
-            'cannot see it. Singletons and scoped instances resolve from the '
-            'component that caches them: register '
-            '${_label(frame.binding.key)} as a factory, or register '
-            '${_label(key)} further up.';
-      }
-    }
-    if (hint == null) {
-      final others = [
-        for (final (binding, _) in _visible())
-          if (binding.key.$1 == key.$1)
-            binding.key.$2 == null
-                ? 'without a name'
-                : 'named ${binding.key.$2}',
-      ];
-      if (others.isNotEmpty) {
-        hint = '${key.$1} is registered ${others.join(', ')}.';
-      }
-    }
-    return _failure('No registration for ${_label(key)}.', key, via, hint);
+    final cached = _label(frame.binding.key);
+    return '${_label(key)} is available where the resolution started, but '
+        '$cached is cached by a component that cannot see it. Singletons and '
+        'scoped instances resolve from the component that caches them: '
+        'register $cached as a factory, or register ${_label(key)} further '
+        'up.';
+  }
+
+  /// Applies when the type of [key] is registered under other qualifiers.
+  String? _qualifierHint(_Key key) {
+    final others = _visible().mapNotNull(
+      (entry) => switch (entry.$1.key) {
+        (final type, _) when type != key.$1 => null,
+        (_, null) => 'without a name',
+        (_, final named) => 'named $named',
+      },
+    );
+    return others.isEmpty
+        ? null
+        : '${key.$1} is registered ${others.join(', ')}.';
   }
 }
 
@@ -549,6 +562,13 @@ final class _Frame implements Resolver {
   bool done = false;
 
   _Frame? get active => done ? null : this;
+
+  /// This frame and the ones that caused it, innermost first.
+  Iterable<_Frame> get chain sync* {
+    for (_Frame? frame = this; frame != null; frame = frame.parent) {
+      yield frame;
+    }
+  }
 
   /// Marks the builder as returned and lets go of the resolution that caused
   /// it, so that a resolver kept by a long-lived object does not keep a

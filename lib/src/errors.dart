@@ -47,14 +47,14 @@ ResolutionError _failure(
   _Frame? via, [
   String? hint,
 ]) {
-  final trail = [key];
-  for (var frame = via; frame != null; frame = frame.parent) {
-    trail.add(frame.binding.key);
-  }
-  final path = trail.reversed.toList();
-  final shown = path.length > _shownPath
-      ? ['...', ...path.skip(path.length - _shownPath).map(_label)]
-      : path.map(_label);
+  final path = [
+    key,
+    ...?via?.chain.map((frame) => frame.binding.key),
+  ].reversed.toList();
+  final shown = [
+    if (path.length > _shownPath) '...',
+    ...path.takeLast(_shownPath).map(_label),
+  ];
   return ResolutionError._(
     [
       headline,

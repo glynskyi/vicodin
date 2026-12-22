@@ -22,9 +22,10 @@ final users = app.resolve<UserRepository>();
 
 ## Why vicodin
 
-- **Pure Dart, zero dependencies.** No code generation, no build step, no
-  reflection. It runs the same on the Dart VM, Flutter, the web and
-  WebAssembly.
+- **Pure Dart.** No code generation, no build step, no reflection. It runs the
+  same on the Dart VM, Flutter, the web and WebAssembly. The only dependency is
+  [ktx](https://pub.dev/packages/ktx), a small pure Dart package of collection
+  operators that has no dependencies of its own.
 - **No global state.** There is no static service locator. A component is an
   ordinary object that you create, pass around and throw away, so every test
   can build its own.
