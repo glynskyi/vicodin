@@ -1,50 +1,591 @@
-import 'package:vicodin/src/module.dart';
-import 'package:vicodin/src/resolver.dart';
-import 'package:vicodin/src/shotcuts.dart';
+part of '../vicodin.dart';
 
-class Component implements Resolver {
-  final Component? _parentComponent;
-  final List<Module> _modules;
+/// How deeply builders may nest before the container assumes a runaway
+/// recursion.
+const _maxDepth = 256;
 
-  Component(this._parentComponent, this._modules);
+/// An immutable container built from [Module]s.
+///
+/// ```dart
+/// final app = Component([appModule, networkModule]);
+/// final repository = app.resolve<UserRepository>();
+/// ```
+///
+/// Components form a tree. A child sees everything its parents register and
+/// may shadow it, while a parent never sees its children:
+///
+/// ```dart
+/// final session = Component([sessionModule], parent: app);
+/// final request = session.bind<Request>(incoming);
+/// ```
+///
+/// A component cannot be changed after it is created. To replace
+/// registrations in a test, build another component with `overrides`.
+///
+/// Call [dispose] on every component that may have created instances
+/// registered with a `dispose` callback. Disposing a parent does not dispose
+/// its children.
+final class Component implements Resolver {
+  /// Creates a component that imports [modules].
+  ///
+  /// With a `parent`, lookups that this component cannot answer continue
+  /// there.
+  ///
+  /// Throws an [ArgumentError] if two imported modules register the same type
+  /// and qualifier. Replacing a registration has to be explicit: every
+  /// registration in [overrides] takes the place of an imported one, and
+  /// throws an [ArgumentError] if there is nothing to replace.
+  ///
+  /// ```dart
+  /// final app = Component([appModule], overrides: [fakesModule]);
+  /// ```
+  Component(
+    List<Module> modules, {
+    this._parent,
+    List<Module> overrides = const [],
+  }) : _bindings = _compose(modules, overrides),
+       _origin = null,
+       _overlay = false;
 
-  T? _resolveFromSubComponent<T>(Resolver resolver) {
-    for (final module in _modules) {
-      final dependency = module.resolve<T>(resolver);
-      if (dependency != null) {
-        return dependency;
+  Component._child(
+    Component this._parent,
+    _Binding<Object> binding,
+    this._origin, {
+    this._overlay = false,
+  }) : _bindings = {binding.key: binding};
+
+  final Component? _parent;
+  final Map<_Key, _Binding<Object>> _bindings;
+
+  /// The resolution in which this component was created, if any.
+  final _Frame? _origin;
+
+  /// Whether this component only carries a `resolveWith` argument. Such a
+  /// component is not a scope: it never caches anything.
+  final bool _overlay;
+
+  final Map<_Binding<Object>, Object> _instances = Map.identity();
+  final Map<_Binding<Object>, _Pending<Object>> _pending = Map.identity();
+
+  /// The singletons and scoped instances this component is building now.
+  final Set<_Binding<Object>> _building = Set.identity();
+  final List<(_Binding<Object>, Object)> _disposables = [];
+  bool _disposed = false;
+  Future<void>? _disposal;
+
+  static Map<_Key, _Binding<Object>> _compose(
+    List<Module> modules,
+    List<Module> overrides,
+  ) {
+    final bindings = <_Key, _Binding<Object>>{};
+    for (final module in modules) {
+      for (final binding in module._bindings.values) {
+        if (bindings.containsKey(binding.key)) {
+          throw ArgumentError(
+            '${_label(binding.key)} is registered by more than one imported '
+            'module. To replace a registration, pass the replacement in '
+            'overrides.',
+          );
+        }
+        bindings[binding.key] = binding;
       }
     }
-    final resolverDependency =
-        _parentComponent?._resolveFromSubComponent<T>(resolver);
-    if (resolverDependency != null) {
-      return resolverDependency;
+    final replaced = <_Key>{};
+    for (final module in overrides) {
+      for (final binding in module._bindings.values) {
+        if (!bindings.containsKey(binding.key)) {
+          throw ArgumentError(
+            'The override for ${_label(binding.key)} replaces nothing: no '
+            'imported module registers it.',
+          );
+        }
+        if (!replaced.add(binding.key)) {
+          throw ArgumentError(
+            '${_label(binding.key)} is overridden more than once.',
+          );
+        }
+        bindings[binding.key] = binding;
+      }
     }
-    final dependency = _parentComponent?._resolveFromSubComponent<T>(this);
-    if (dependency != null) {
-      return dependency;
+    return bindings;
+  }
+
+  _Frame? get _via => _origin?.active;
+
+  /// The component that caches what is requested from this one.
+  Component get _scope => _overlay ? _parent!._scope : this;
+
+  @override
+  T resolve<T extends Object>({Object? named}) => _get<T>(named, _via);
+
+  @override
+  T call<T extends Object>({Object? named}) => _get<T>(named, _via);
+
+  @override
+  T? tryResolve<T extends Object>({Object? named}) => _tryGet<T>(named, _via);
+
+  @override
+  bool has<T extends Object>({Object? named}) => _find(_key<T>(named)) != null;
+
+  @override
+  T resolveWith<T extends Object, A extends Object>(A arg, {Object? named}) =>
+      _getWith<T, A>(arg, named, _via);
+
+  @override
+  List<T> resolveAll<T extends Object>() => _getAll<T>(_via);
+
+  @override
+  Future<T> resolveAsync<T extends Object>({Object? named}) =>
+      _getAsync<T>(named, _via);
+
+  @override
+  Component bind<T extends Object>(T value, {Object? named}) =>
+      _bind<T>(value, named, _via);
+
+  /// Builds every async singleton registered in this component and its
+  /// parents, and completes when all of them are available.
+  ///
+  /// Await it once at startup. Afterwards [resolve] returns async singletons
+  /// synchronously:
+  ///
+  /// ```dart
+  /// final app = Component([appModule]);
+  /// await app.ready();
+  /// final settings = app.resolve<Settings>();
+  /// ```
+  ///
+  /// Parents come first. The singletons of one component are started
+  /// together and may depend on each other through [resolveAsync]. If any of
+  /// them fails, the future completes with the first error once all have
+  /// settled. Calling it again builds only what is still missing.
+  Future<void> ready() async {
+    if (_disposed) {
+      throw ResolutionError._('The component has been disposed.');
+    }
+    (Object, StackTrace)? first;
+    await _warmUp(
+      _via,
+      (_, error, stackTrace) => first ??= (error, stackTrace),
+    );
+    if (first case (final error, final stackTrace)?) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+  }
+
+  /// Builds the async singletons of this component and its parents: parents
+  /// first, those of one component together. Reports every failure to
+  /// [onError] and completes when all builds have settled.
+  Future<void> _warmUp(
+    _Frame? via,
+    void Function(_Binding<Object> binding, Object error, StackTrace stackTrace)
+    onError,
+  ) async {
+    await _parent?._warmUp(via, onError);
+    final path = via?.active;
+    await Future.wait([
+      for (final binding in _bindings.values)
+        if (binding is _AsyncSingleton<Object> &&
+            !_instances.containsKey(binding))
+          Future.sync(() => _launch(binding, path, this)).then<void>(
+            (_) {},
+            onError: (Object error, StackTrace stackTrace) =>
+                onError(binding, error, stackTrace),
+          ),
+    ]);
+  }
+
+  /// Builds every registration visible from this component once and reports
+  /// all failures together.
+  ///
+  /// Meant for a unit test, so that a missing registration or a circular
+  /// dependency is found before the app runs:
+  ///
+  /// ```dart
+  /// test('the dependency graph is complete', () async {
+  ///   final app = Component([appModule], overrides: [fakesModule]);
+  ///   addTearDown(app.dispose);
+  ///   await app.validate();
+  /// });
+  /// ```
+  ///
+  /// Async singletons are built first, in the same order as [ready]. Builders
+  /// really run, so use a component made for the purpose. Singletons and
+  /// scoped instances stay cached in it. Registrations that need a value
+  /// supplied with [bind] or [resolveWith] are checked when validation starts
+  /// from a component that has the value, as in
+  /// `app.bind<Request>(sample).validate()`. A [Registrar.factoryWith]
+  /// registration whose argument is not available is skipped.
+  ///
+  /// Throws a [ResolutionError] that lists every registration that failed.
+  Future<void> validate() async {
+    final visible = _visible().toList();
+    final failures = <String>[];
+    void failed(_Binding<Object> binding, Object error) {
+      final lines = '$error'.split('\n').join('\n    ');
+      failures.add('  - ${_label(binding.key)}: $lines');
+    }
+
+    await _warmUp(_via, (binding, error, _) => failed(binding, error));
+    for (final (binding, owner) in visible) {
+      if (binding is _AsyncSingleton<Object>) continue;
+      try {
+        if (!_lacksArgument(binding)) _obtain(binding, owner, _via);
+      } catch (error) {
+        failed(binding, error);
+      }
+    }
+    if (failures.isNotEmpty) {
+      throw ResolutionError._(
+        ['The component is not valid:', ...failures].join('\n'),
+      );
+    }
+  }
+
+  /// Releases everything this component has cached.
+  ///
+  /// Runs the `dispose` callbacks of the singletons and scoped instances
+  /// built by this component, most recently built first, and waits for each
+  /// one. Async singletons that are still being built are awaited and then
+  /// disposed too.
+  ///
+  /// A failing callback does not stop the others. If any failed, the future
+  /// completes with a [DisposalError] after all of them ran.
+  ///
+  /// Afterwards the component, and every child that needs it, throws a
+  /// [ResolutionError] on use. Children are not disposed by this call.
+  /// Calling it again returns the same future.
+  ///
+  /// Do not await it from a `dispose` callback or an async builder of the same
+  /// component: it waits for those to finish, so neither would ever complete.
+  Future<void> dispose() => _disposal ??= _dispose();
+
+  Future<void> _dispose() async {
+    _disposed = true;
+    await Future.wait([
+      for (final pending in _pending.values)
+        pending.future.then<void>((_) {}, onError: (Object _) {}),
+    ]);
+    final errors = <({Object error, StackTrace stackTrace})>[];
+    for (final (binding, instance) in _disposables.reversed) {
+      try {
+        await binding.disposeOf(instance);
+      } catch (error, stackTrace) {
+        errors.add((error: error, stackTrace: stackTrace));
+      }
+    }
+    _disposables.clear();
+    _instances.clear();
+    if (errors.isNotEmpty) throw DisposalError._(errors);
+  }
+
+  T _get<T extends Object>(Object? named, _Frame? via) {
+    final key = _key<T>(named);
+    final (binding, owner) = _find(key) ?? (throw _missing(key, via));
+    return _obtain(binding, owner, via) as T;
+  }
+
+  T? _tryGet<T extends Object>(Object? named, _Frame? via) {
+    final found = _find(_key<T>(named));
+    return found == null ? null : _obtain(found.$1, found.$2, via) as T;
+  }
+
+  T _getWith<T extends Object, A extends Object>(
+    A arg,
+    Object? named,
+    _Frame? via,
+  ) => Component._child(
+    this,
+    _Value<A>(_key<A>(null), arg),
+    via,
+    overlay: true,
+  )._get<T>(named, via);
+
+  List<T> _getAll<T extends Object>(_Frame? via) {
+    _key<T>(null);
+    return [
+      for (final (binding, owner) in _visible())
+        if (binding.key.$1 == T && !_lacksArgument(binding))
+          _obtain(binding, owner, via) as T,
+    ];
+  }
+
+  Future<T> _getAsync<T extends Object>(Object? named, _Frame? via) =>
+      Future<T>.sync(() {
+        final key = _key<T>(named);
+        final (binding, owner) = _find(key) ?? (throw _missing(key, via));
+        if (binding is! _AsyncSingleton<Object>) {
+          return _obtain(binding, owner, via) as T;
+        }
+        final instance = owner._instances[binding];
+        return instance != null
+            ? instance as T
+            : owner._launch(binding, via, this) as Future<T>;
+      });
+
+  Component _bind<T extends Object>(T value, Object? named, _Frame? via) =>
+      Component._child(this, _Value<T>(_key<T>(named), value), via);
+
+  static _Key _key<T extends Object>(Object? named) => T == Object
+      ? throw ResolutionError._(
+          'The type to resolve could not be inferred. Write it explicitly, '
+          'for example resolve<MyService>().',
+        )
+      : (T, named);
+
+  /// Finds the nearest registration for [key] and the component that holds
+  /// it.
+  (_Binding<Object>, Component)? _find(_Key key, {bool checked = true}) {
+    for (Component? component = this; component != null;) {
+      if (checked && component._disposed) {
+        throw ResolutionError._(
+          'Cannot resolve ${_label(key)}: the component has been disposed.',
+        );
+      }
+      if (component._bindings[key] case final binding?) {
+        return (binding, component);
+      }
+      component = component._parent;
     }
     return null;
   }
 
-  @override
-  T resolve<T>() {
-    for (final module in _modules) {
-      final dependency = module.resolve<T>(this);
-      if (dependency != null) {
-        return dependency;
+  /// Every registration visible from here, nearest first, without the ones
+  /// that are shadowed.
+  Iterable<(_Binding<Object>, Component)> _visible() sync* {
+    final seen = <_Key>{};
+    for (Component? component = this; component != null;) {
+      if (component._disposed) {
+        throw ResolutionError._('The component has been disposed.');
       }
+      for (final binding in component._bindings.values) {
+        if (seen.add(binding.key)) yield (binding, component);
+      }
+      component = component._parent;
     }
-    final dependency = _parentComponent?._resolveFromSubComponent<T>(this);
-    if (dependency != null) {
-      return dependency;
-    }
-    throw StateError("Can't resolve $T");
   }
 
-  Component bind<T>(T dependency) {
-    final module = moduleOf(
-        (registrar) => registrar.singleton<T>((resolver) => dependency));
-    return componentOf(parent: this, import: [module]);
+  /// Returns an instance of [binding], which was found in [owner] while
+  /// looking from this component.
+  Object _obtain(_Binding<Object> binding, Component owner, _Frame? via) =>
+      switch (binding) {
+        _Value(:final value) => value,
+        _Factory() => _build(binding, via, this),
+        _Scoped() => _scope._cached(binding, via, this),
+        _Singleton() => owner._cached(binding, via, this),
+        _AsyncSingleton() =>
+          owner._instances[binding] ??
+              (throw _failure(
+                '${_label(binding.key)} is an async singleton that is not '
+                    'ready yet.',
+                binding.key,
+                via,
+                'Await ready() on the component first, or use resolveAsync().',
+              )),
+      };
+
+  /// Returns the instance of [binding] that this component caches, building
+  /// it on first use.
+  ///
+  /// A build that asks for its own result is a cycle however it got here,
+  /// including through a resolver that was kept or the component itself.
+  Object _cached(_Sync<Object> binding, _Frame? via, Component requester) {
+    if (_instances[binding] case final instance?) return instance;
+    if (!_building.add(binding)) throw _cycle(binding.key, via);
+    try {
+      return _keep(binding, _build(binding, via, requester));
+    } finally {
+      _building.remove(binding);
+    }
   }
+
+  /// Whether [binding] was registered with `factoryWith` and its argument is
+  /// not available from here.
+  bool _lacksArgument(_Binding<Object> binding) => switch (binding) {
+    _Factory(:final arg?) => _find((arg, null)) == null,
+    _ => false,
+  };
+
+  Object _keep(_Binding<Object> binding, Object instance) {
+    _instances[binding] = instance;
+    if (binding.disposable) _disposables.add((binding, instance));
+    return instance;
+  }
+
+  /// Runs the builder of [binding], which resolves from this component.
+  Object _build(_Sync<Object> binding, _Frame? via, Component requester) {
+    final frame = _enter(binding, via, requester);
+    try {
+      return binding.create(frame);
+    } finally {
+      frame.finish();
+    }
+  }
+
+  _Frame _enter(_Binding<Object> binding, _Frame? via, Component requester) {
+    for (var frame = via; frame != null; frame = frame.parent) {
+      if (!frame.done &&
+          identical(frame.binding, binding) &&
+          identical(frame.component, this)) {
+        throw _cycle(binding.key, via);
+      }
+    }
+    if (via != null && via.depth >= _maxDepth) {
+      throw _failure(
+        'Resolution is more than $_maxDepth levels deep.',
+        binding.key,
+        via,
+        'This usually means a builder keeps resolving itself through bind() '
+            'or resolveWith().',
+      );
+    }
+    return _Frame(this, binding, via, requester);
+  }
+
+  /// Starts building [binding], an async singleton of this component, or
+  /// joins the build that is already running.
+  Future<Object> _launch(
+    _AsyncSingleton<Object> binding,
+    _Frame? via,
+    Component requester,
+  ) {
+    if (_disposed) {
+      throw ResolutionError._(
+        'Cannot resolve ${_label(binding.key)}: the component has been '
+        'disposed.',
+      );
+    }
+    final waiter = via?.pending;
+    if (_pending[binding] case final running?) {
+      if (waiter != null) {
+        if (running.reaches(waiter)) throw _cycle(binding.key, via);
+        waiter.waitsOn.add(running);
+      }
+      return running.future;
+    }
+    final frame = _enter(binding, via, requester);
+    final pending = frame.pending = _pending[binding] = binding.pending();
+    waiter?.waitsOn.add(pending);
+    pending.run(
+      frame,
+      onValue: (instance) => _keep(binding, instance),
+      onSettled: () {
+        frame.finish();
+        pending.waitsOn.clear();
+        _pending.remove(binding);
+      },
+    );
+    return pending.future;
+  }
+
+  static ResolutionError _cycle(_Key key, _Frame? via) => _failure(
+    'Circular dependency on ${_label(key)}.',
+    key,
+    via,
+    'Break the cycle by resolving one side lazily, for example by passing '
+        '() => c.resolve<T>() instead of the instance.',
+  );
+
+  ResolutionError _missing(_Key key, _Frame? via) {
+    String? hint;
+    if (via?.binding case _Factory(key: final owner, :final arg?)
+        when (arg, null) == key) {
+      hint =
+          '${_label(owner)} takes an argument. Resolve it with '
+          'resolveWith<${owner.$1}, $arg>(...).';
+    }
+    for (var frame = via; hint == null && frame != null; frame = frame.parent) {
+      if (!identical(frame.requester, frame.component) &&
+          frame.requester._find(key, checked: false) != null) {
+        hint =
+            '${_label(key)} is available where the resolution started, but '
+            '${_label(frame.binding.key)} is cached by a component that '
+            'cannot see it. Singletons and scoped instances resolve from the '
+            'component that caches them: register '
+            '${_label(frame.binding.key)} as a factory, or register '
+            '${_label(key)} further up.';
+      }
+    }
+    if (hint == null) {
+      final others = [
+        for (final (binding, _) in _visible())
+          if (binding.key.$1 == key.$1)
+            binding.key.$2 == null
+                ? 'without a name'
+                : 'named ${binding.key.$2}',
+      ];
+      if (others.isNotEmpty) {
+        hint = '${key.$1} is registered ${others.join(', ')}.';
+      }
+    }
+    return _failure('No registration for ${_label(key)}.', key, via, hint);
+  }
+}
+
+/// One builder invocation, and the [Resolver] that builder receives.
+///
+/// Frames link back to the resolution that caused them, which gives the
+/// container the path for cycle detection and error messages without any
+/// global or zone-local state.
+final class _Frame implements Resolver {
+  _Frame(this.component, this.binding, this.parent, this.requester)
+    : depth = (parent?.depth ?? 0) + 1,
+      pending = parent?.pending;
+
+  /// The component this builder resolves from.
+  final Component component;
+  final _Binding<Object> binding;
+  _Frame? parent;
+
+  /// The component the request came from, before it was narrowed to the one
+  /// that caches the instance.
+  Component requester;
+  final int depth;
+
+  /// The async singleton this builder is part of, if any.
+  _Pending<Object>? pending;
+
+  /// Whether the builder has returned. A resolver that is used afterwards
+  /// starts a new path.
+  bool done = false;
+
+  _Frame? get active => done ? null : this;
+
+  /// Marks the builder as returned and lets go of the resolution that caused
+  /// it, so that a resolver kept by a long-lived object does not keep a
+  /// short-lived child component alive.
+  void finish() {
+    done = true;
+    parent = null;
+    requester = component;
+    pending = null;
+  }
+
+  @override
+  T resolve<T extends Object>({Object? named}) =>
+      component._get<T>(named, active);
+
+  @override
+  T call<T extends Object>({Object? named}) => component._get<T>(named, active);
+
+  @override
+  T? tryResolve<T extends Object>({Object? named}) =>
+      component._tryGet<T>(named, active);
+
+  @override
+  bool has<T extends Object>({Object? named}) => component.has<T>(named: named);
+
+  @override
+  T resolveWith<T extends Object, A extends Object>(A arg, {Object? named}) =>
+      component._getWith<T, A>(arg, named, active);
+
+  @override
+  List<T> resolveAll<T extends Object>() => component._getAll<T>(active);
+
+  @override
+  Future<T> resolveAsync<T extends Object>({Object? named}) =>
+      component._getAsync<T>(named, active);
+
+  @override
+  Component bind<T extends Object>(T value, {Object? named}) =>
+      component._bind<T>(value, named, active);
 }

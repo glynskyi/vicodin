@@ -1,7 +1,101 @@
-import 'package:vicodin/src/delegates.dart';
+part of '../vicodin.dart';
 
-abstract class Registrar {
-  void singleton<T>(ResolveDelegate<T> delegate);
+/// Collects the registrations of a [Module].
+///
+/// Every registration is identified by its type `T` and an optional `named`
+/// qualifier. A qualifier is any object with value equality, such as an enum
+/// value, a [String] or a [Symbol].
+///
+/// Builders receive a [Resolver] to obtain their own dependencies:
+///
+/// ```dart
+/// final module = Module((r) {
+///   r.singleton<Database>((c) => Database());
+///   r.factory<UserRepository>((c) => UserRepository(c()));
+/// });
+/// ```
+abstract interface class Registrar {
+  /// Registers an [instance] that already exists.
+  ///
+  /// The container does not own the instance and never disposes it.
+  void value<T extends Object>(T instance, {Object? named});
 
-  void factory<T>(ResolveDelegate<T> delegate);
+  /// Registers a builder that runs on every request.
+  ///
+  /// The builder resolves its dependencies from the component that made the
+  /// request, so it sees everything that component can see, including values
+  /// added with [Resolver.bind] in a child. The caller owns the result.
+  void factory<T extends Object>(
+    T Function(Resolver c) create, {
+    Object? named,
+  });
+
+  /// Registers a builder that runs on every request and takes an argument of
+  /// type `A`, supplied with [Resolver.resolveWith].
+  ///
+  /// Use a record to pass several values:
+  ///
+  /// ```dart
+  /// typedef EditorArgs = ({int id, bool draft});
+  ///
+  /// r.factoryWith<Editor, EditorArgs>(
+  ///   (c, args) => Editor(c(), id: args.id, draft: args.draft),
+  /// );
+  /// ```
+  ///
+  /// While the argument is in play, other factories in the same resolution
+  /// can also resolve `A`.
+  void factoryWith<T extends Object, A extends Object>(
+    T Function(Resolver c, A arg) create, {
+    Object? named,
+  });
+
+  /// Registers a builder that runs once for every component that asks.
+  ///
+  /// The instance is cached by the component it was requested from and
+  /// resolves its dependencies from that component. A child created with
+  /// [Resolver.bind] or the [Component] constructor gets its own instance.
+  ///
+  /// [dispose] runs when that component is disposed.
+  void scoped<T extends Object>(
+    T Function(Resolver c) create, {
+    Object? named,
+    FutureOr<void> Function(T instance)? dispose,
+  });
+
+  /// Registers a builder that runs once, on first request.
+  ///
+  /// The instance is cached by the component that imports the module and is
+  /// shared with all of its children. It resolves its dependencies from that
+  /// component, so it cannot capture anything from a shorter-lived child.
+  ///
+  /// [dispose] runs when that component is disposed.
+  void singleton<T extends Object>(
+    T Function(Resolver c) create, {
+    Object? named,
+    FutureOr<void> Function(T instance)? dispose,
+  });
+
+  /// Registers a singleton that is built asynchronously.
+  ///
+  /// Await [Component.ready] once at startup, after which the instance is
+  /// available synchronously through [Resolver.resolve]. Before that, use
+  /// [Resolver.resolveAsync].
+  ///
+  /// ```dart
+  /// r.singletonAsync<Settings>((c) async {
+  ///   return Settings.load(await c.resolveAsync<Database>());
+  /// });
+  /// ```
+  ///
+  /// A builder that fails is run again on the next request.
+  ///
+  /// Dependencies that are themselves async singletons are awaited with
+  /// [Resolver.resolveAsync] on the resolver the builder receives. A circular
+  /// dependency is then reported as an error instead of waiting forever.
+  void singletonAsync<T extends Object>(
+    Future<T> Function(Resolver c) create, {
+    Object? named,
+    FutureOr<void> Function(T instance)? dispose,
+  });
 }
