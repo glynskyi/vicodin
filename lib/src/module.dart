@@ -140,7 +140,7 @@ final class _Singleton<T extends Object>(
   super._dispose,
 ]) extends _Sync<T>;
 
-final class _AsyncSingleton<T extends Object>(
+sealed class _Async<T extends Object>(
   super.key,
   final Future<T> Function(Resolver c) create, [
   super._dispose,
@@ -149,14 +149,30 @@ final class _AsyncSingleton<T extends Object>(
   _Pending<T> pending() => _Pending<T>(this);
 }
 
-/// An async singleton that is being built.
-final class _Pending<T extends Object>(final _AsyncSingleton<T> binding) {
+final class _AsyncSingleton<T extends Object>(
+  super.key,
+  super.create, [
+  super._dispose,
+]) extends _Async<T>;
+
+final class _AsyncScoped<T extends Object>(
+  super.key,
+  super.create, [
+  super._dispose,
+]) extends _Async<T>;
+
+final class _AsyncFactory<T extends Object>(super.key, super.create)
+    extends _Async<T>;
+
+/// One asynchronous build, including any dependencies it is waiting on.
+final class _Pending<T extends Object>(final _Async<T> binding) {
   final _completer = Completer<T>();
 
   /// The builds this one has asked for and may be waiting on.
   final Set<_Pending<Object>> waitsOn = Set.identity();
 
   Future<T> get future => _completer.future;
+  bool get done => _completer.isCompleted;
 
   /// Whether this build waits, directly or not, on [other].
   bool reaches(_Pending<Object> other) {

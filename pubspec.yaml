@@ -1,9 +1,9 @@
 name: vicodin
 description: >-
-  A simple, lightweight dependency injection container in pure Dart: modules,
-  scoped lifetimes and async singletons with no code generation and no
-  reflection. Works with Flutter.
-version: 2.0.1
+  Lightweight dependency injection container for Dart and Flutter. Build
+  hierarchical scopes from modules with async singletons and scoped services.
+  No code generation or reflection.
+version: 2.1.0
 repository: https://github.com/glynskyi/vicodin
 issue_tracker: https://github.com/glynskyi/vicodin/issues
 topics:

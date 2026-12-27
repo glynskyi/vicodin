@@ -22,6 +22,15 @@ final users = app.resolve<UserRepository>();
 
 ## Why vicodin
 
+- **Hierarchical scopes.** Handle two requests at once. Each gets its own
+  scoped services and shares the same app-level singletons. `withBound` and
+  `withScope` await cleanup even when the operation fails.
+- **Async startup.** Await shared services with `ready()`, set a deadline
+  and see which dependencies are still starting. Use `describe()` to inspect
+  a component without running its builders.
+- **Testing and graph validation.** Swap services with `overrides` and use
+  `validate()` in a test. It runs builders, so supply fakes for external
+  resources and bind sample arguments for parameterized factories.
 - **Pure Dart.** No code generation, no build step, no reflection. It runs the
   same on the Dart VM, Flutter, the web and WebAssembly. The only dependency is
   [ktx](https://pub.dev/packages/ktx), a small pure Dart package of collection
@@ -92,8 +101,10 @@ cycle detection and error messages work.
 
 | Registration | Built | Resolves its dependencies from | Disposed |
 | --- | --- | --- | --- |
-| `r.factory<T>` | on every request | the component that asked | never; the caller owns it |
+| `r.factory<T>` | on every request | the component that asked | by the caller |
+| `r.factoryAsync<T>` | on every `resolveAsync` | the component that asked | by the caller |
 | `r.scoped<T>` | once per component that asks | that component | with that component |
+| `r.scopedAsync<T>` | on first `resolveAsync` per component | that component | with that component |
 | `r.singleton<T>` | once, on first use | the component that imports the module | with that component |
 | `r.singletonAsync<T>` | once, by `ready()` or `resolveAsync()` | the component that imports the module | with that component |
 | `r.value<T>` | never; you provide it | | never |
@@ -152,6 +163,38 @@ ResolutionError: No registration for Request.
 Prefer a type of your own or a record for bound values. A bare `String` or
 `int` would satisfy every other request for that type.
 
+### Automatic cleanup
+
+For a single operation, `withBound` binds a value and runs a callback in the
+child. Two callbacks can run at the same time and finish in either order.
+The same module above can handle both requests.
+
+```dart
+Future<String> handle(Request request) => app.withBound(request, (scope) {
+  return scope.resolve<Handler>().handle();
+});
+
+final (a, b) = await (handle(Request('/a')), handle(Request('/b'))).wait;
+```
+
+For a fresh scope with no bound value or several local registrations,
+use `withScope`. Its optional `modules` and `overrides` work like the
+`Component` constructor.
+
+```dart
+await app.withScope((scope) async {
+  await scope.ready();
+  await scope.resolve<ImportJob>().run();
+}, modules: [importModule]);
+```
+
+Both helpers accept synchronous and asynchronous callbacks. They return a
+Future that completes after cleanup. Finish using scoped resources inside
+the callback. The supplied value and the parent remain yours.
+
+A single error propagates unchanged. If both the operation and cleanup fail,
+catch `ScopeError` to inspect `bodyError`, `bodyStackTrace` and `disposalError`.
+
 ## Arguments
 
 For a factory that takes an argument, register it with `factoryWith` and pass
@@ -167,9 +210,10 @@ r.factoryWith<Editor, EditorArgs>(
 final editor = app.resolveWith<Editor, EditorArgs>((id: 7, draft: true));
 ```
 
-The argument is type-checked by the compiler. Unlike `bind`, it does not
-create a scope: scoped instances and singletons keep coming from the component
-you called.
+The compiler checks the value against the argument type you specify. Use
+the same argument type as the registration. `resolveWith` makes the argument
+available to factories during this resolution. Scoped instances and
+singletons keep coming from the component you called.
 
 To let a class create objects on demand without knowing about the container,
 register a function:
@@ -221,9 +265,82 @@ Async singletons are started together and wait for each other through
 on the next request, and a circular dependency is reported as an error instead
 of hanging forever.
 
+### Async scoped services and factories
+
+An application can share a database and open a separate transaction for
+each request. These registrations stay lazy during `ready()`.
+
+```dart
+final transactions = Module((r) {
+  r.scopedAsync<Transaction>(
+    (c) async => (await c.resolveAsync<Database>()).begin(c<Request>()),
+    dispose: (tx) => tx.close(),
+  );
+  r.factoryAsync<Report>((c) async {
+    final tx = await c.resolveAsync<Transaction>();
+    return tx.report();
+  });
+});
+
+final reports = Component([appModule, transactions]);
+try {
+  await reports.withBound(incoming, (scope) async {
+    final report = await scope.resolveAsync<Report>();
+    final tx = scope.resolve<Transaction>(); // already open in this scope
+    print(report);
+    print(tx);
+  });
+} finally {
+  await reports.dispose();
+}
+```
+
+Concurrent requests for the same async scoped service share one build in
+that scope. A failed build can be retried. Once built, the service is
+available synchronously. An async factory always requires `resolveAsync`
+and the caller owns each result. A synchronous lookup, including
+`resolveAll`, throws if a matching registration needs an async build.
+
+### Startup diagnostics
+
+```dart
+try {
+  await app.ready(timeout: const Duration(seconds: 5));
+} on ReadyTimeoutException catch (error) {
+  for (final service in error.pending) {
+    print(service);
+  }
+  rethrow;
+}
+```
+
+The deadline covers the entire startup, including parents. The exception
+lists the singletons still building and their unfinished direct requests.
+A child waiting for its parent may have no builds of its own yet. Timing out
+leaves the builds running. A later `ready()` joins them. If a builder can
+hang indefinitely, set a timeout on its I/O too, since disposal waits for
+ongoing scoped and singleton builds.
+
+At any time before disposal, `print(app.describe())` shows a snapshot.
+
+```text
+Component
+  Database  singletonAsync  pending
+  Settings  singletonAsync  pending  waiting for Database
+  UserRepository  singleton  lazy
+```
+
+`app.describe().registrations` lists visible registrations, nearest first.
+Each entry includes its type, qualifier, kind, state and outstanding async
+requests. `depth` measures how many parents away the registration is.
+`cacheDepth` tells you where the instance lives. A service registered in
+the parent and scoped to the child has depth 1 and cache depth 0.
+Snapshots contain no service instances. They show requests made so far,
+including ones the builder started without awaiting.
+
 ## Disposal
 
-`singleton`, `scoped` and `singletonAsync` accept a `dispose` callback.
+`singleton`, `scoped`, `singletonAsync` and `scopedAsync` accept a `dispose` callback.
 `component.dispose()` runs the callbacks of everything that component built,
 most recent first, awaits each one, and keeps going if one fails.
 
@@ -258,18 +375,25 @@ An override has to replace something. A typo that would silently register a
 second instance throws instead, and so do two modules that register the same
 type.
 
-`validate()` builds every registration once and reports all problems at once:
-missing registrations, circular dependencies and builders that throw. One
-test keeps the whole dependency graph honest:
+`validate()` runs real builders and reports missing registrations, cycles
+and builder failures together. Use a fresh component with fakes. A factory
+may run more than once if other registrations also depend on it.
 
 ```dart
 test('the dependency graph is complete', () async {
   final app = Component([appModule], overrides: [fakes]);
   addTearDown(app.dispose);
 
-  await app.bind<Request>(Request('/')).validate();
+  final report = await app.withBound(Request('/'), (scope) => scope.validate());
+  expect(report.skipped, isEmpty);
 });
 ```
+
+The report counts checked registrations and lists every `factoryWith`
+skipped for lack of an argument. Each entry has `type`, `named` and
+`argument`. Use `validate(strict: true)` to turn skips into validation
+errors. Supply a sample with `withBound` or test the factory directly with
+`resolveWith` when its result and argument share a type.
 
 ## Flutter
 
@@ -305,8 +429,8 @@ app.has<Clock>();        // whether a registration is visible
 app<Clock>();            // same as app.resolve<Clock>()
 ```
 
-Everything throws a `ResolutionError`, which is a `StateError`, with a `path`
-you can inspect. Exceptions thrown by your own builders are never wrapped.
+Lookup failures throw a `ResolutionError`, which is a `StateError`, with a
+`path` you can inspect. Direct lookups preserve exceptions thrown by builders.
 
 To break a circular dependency, resolve one side lazily. A resolver can be
 kept and used after the builder returned:
@@ -323,12 +447,12 @@ trade-offs:
 
 | | vicodin | get_it |
 | --- | --- | --- |
-| Access | a component you pass around | usually the global `GetIt.instance` |
+| Access | a component you pass around | `GetIt.instance` or `GetIt.asNewInstance()` |
 | Registration | fixed when the component is created | at any time, in any order |
 | Scopes | a tree of independent components | a stack that is pushed and popped |
 | Runtime arguments | one typed argument or a bound value | up to two parameters |
 | Tests | a new component with `overrides` | re-register, reset or push a scope |
-| Tooling | none | DevTools extension, `watch_it`, `injectable` |
+| Tooling | `describe()`, validation reports, startup diagnostics | DevTools extension, `watch_it`, `injectable` |
 
 Choose get_it if you want a global locator and its ecosystem. Choose vicodin if
 you want a small container with explicit scopes and nothing global.

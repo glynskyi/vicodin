@@ -41,6 +41,26 @@ final class DisposalError extends Error {
   ].join('\n');
 }
 
+/// Both a scope callback and its automatic cleanup failed.
+///
+/// [Component.withScope] and [BoundScope.withBound] only throw this error
+/// when there are two failures to report.
+final class ScopeError extends Error {
+  ScopeError._(this.bodyError, this.bodyStackTrace, this.disposalError);
+
+  /// The exception or error thrown by the callback.
+  final Object bodyError;
+
+  /// The original trace of [bodyError].
+  final StackTrace bodyStackTrace;
+
+  /// The failures reported by [Component.dispose].
+  final DisposalError disposalError;
+
+  @override
+  String toString() => 'ScopeError: $bodyError\n$disposalError';
+}
+
 ResolutionError _failure(
   String headline,
   _Key key,

@@ -1,3 +1,27 @@
+## 2.1.0
+
+### Added
+
+* `withBound(value, body)` and `withScope(body, modules: ...)` run a callback in
+  a child component and await cleanup. If both the callback and cleanup fail,
+  `ScopeError` preserves both errors.
+* `scopedAsync` shares a build within a scope and disposes the result with
+  that scope. `factoryAsync` builds a new result on each `resolveAsync` call.
+* `describe()` takes an immutable snapshot of visible registrations, their
+  owners, cache states and outstanding async requests without running builders.
+* `ready(timeout: ...)` reports pending singletons and their dependencies in
+  a `ReadyTimeoutException`. Timed-out builds can still finish.
+* `validate()` returns a `ValidationReport` with a count and skipped factories.
+  Use `validate(strict: true)` to fail on missing factory arguments.
+
+### Fixed
+
+* Validation rechecks the component and its ancestors after waiting so it
+  cannot create services in a component that has already been disposed.
+* `resolveWith<T, T>` now calls the unnamed `factoryWith<T, T>` builder when
+  the factory and its argument share a type.
+* Creating a binding on a disposed component now throws a `ResolutionError`.
+
 ## 2.0.1
 
 * Added a dependency on [ktx](https://pub.dev/packages/ktx), whose collection

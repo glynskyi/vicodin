@@ -22,7 +22,8 @@ abstract interface class Resolver {
   /// Returns the dependency registered for `T`.
   ///
   /// Throws a [ResolutionError] if nothing is registered, if the dependencies
-  /// form a cycle, or if `T` is an async singleton that is not ready yet.
+  /// form a cycle, or if `T` needs an asynchronous build. Use [resolveAsync]
+  /// for async factories and for the first lookup of an async scoped instance.
   T resolve<T extends Object>({Object? named});
 
   /// Same as [resolve], so that a resolver can be called like a function.
@@ -65,15 +66,13 @@ abstract interface class Resolver {
   /// [Registrar.factoryWith] while its argument is not available.
   List<T> resolveAll<T extends Object>();
 
-  /// Returns the dependency registered for `T`, waiting for it if it is an
-  /// async singleton that is still being built.
+  /// Returns the dependency registered for `T`, awaiting asynchronous builders.
   ///
   /// Works for every kind of registration. Errors are reported through the
   /// returned future.
   ///
-  /// Inside the builder of an async singleton, every call counts as a
-  /// dependency of that singleton, whether or not the result is awaited. Two
-  /// async singletons that ask for each other are a circular dependency.
+  /// Inside an async builder every call counts as a dependency, whether
+  /// or not the result is awaited. Cycles throw a [ResolutionError].
   Future<T> resolveAsync<T extends Object>({Object? named});
 
   /// Returns a child component in which [value] is registered for `T`.
@@ -91,4 +90,26 @@ abstract interface class Resolver {
   /// Prefer a type of your own or a record over a bare [String] or [int],
   /// which would also satisfy every other request for that type.
   Component bind<T extends Object>(T value, {Object? named});
+}
+
+/// Short-lived child components for a single operation.
+extension BoundScope on Resolver {
+  /// Runs [body] in a child created with [Resolver.bind] and awaits its disposal.
+  ///
+  /// The child owns its scoped services. The supplied [value] remains yours.
+  /// Finish using any resources owned by the child before [body] completes.
+  ///
+  /// ```dart
+  /// final result = await app.withBound(request, (scope) {
+  ///   return scope.resolve<Handler>().handle();
+  /// });
+  /// ```
+  ///
+  /// A single failure is rethrown unchanged. If both [body] and cleanup
+  /// fail, [ScopeError] preserves both failures.
+  Future<R> withBound<T extends Object, R>(
+    T value,
+    FutureOr<R> Function(Component scope) body, {
+    Object? named,
+  }) async => bind<T>(value, named: named)._run(body);
 }

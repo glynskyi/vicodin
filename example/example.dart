@@ -1,5 +1,4 @@
-// A tour of vicodin: modules, the three lifetimes, child scopes that carry
-// runtime values, typed arguments, async singletons and disposal.
+// A tour of modules, request scopes, async startup and diagnostics.
 //
 // Run it with: dart run example/example.dart
 
@@ -78,11 +77,16 @@ final appModule = Module((r) {
   r.singleton<UserRepository>((c) => UserRepository(c()));
 
   // Built once per scope, and released with it.
-  r.scoped<RequestLog>((c) => RequestLog(c()), dispose: (log) => log.flush());
+  r.scopedAsync<RequestLog>(
+    (c) async => RequestLog(c()),
+    dispose: (log) => log.flush(),
+  );
 
   // Built on every request. A factory sees what the asking scope can see, so
   // this one receives the Request that is bound further down.
-  r.factory<Handler>((c) => Handler(c(), c(), c()));
+  r.factoryAsync<Handler>(
+    (c) async => Handler(c(), c(), await c.resolveAsync<RequestLog>()),
+  );
 
   // A factory with a typed argument.
   r.factoryWith<Greeting, GreetingArgs>(
@@ -93,38 +97,42 @@ final appModule = Module((r) {
 
 Future<void> main() async {
   final app = Component([appModule]);
-
-  // Build the async singletons once; from here on everything is synchronous.
-  await app.ready();
-
-  // A child scope that carries a runtime value.
-  final request = app.bind<Request>(Request('/users/42'));
-
-  final handler = request.resolve<Handler>();
-  print(handler.handle());
-
-  // Scoped: the same log for everything resolved from this request.
-  print(identical(handler.log, request.resolve<RequestLog>())); // true
-
-  // Singleton: shared by every scope of the app.
-  print(identical(handler.users, app.resolve<UserRepository>())); // true
-
-  // A typed argument, passed as a record.
-  final greeting = request.resolveWith<Greeting, GreetingArgs>((
-    name: 'Ada',
-    formal: false,
-  ));
-  print(greeting.text);
-  greeting.log.lines.add('greeted');
-
-  // A helpful error instead of a null or a stack overflow.
   try {
-    app.resolve<Handler>();
-  } on ResolutionError catch (error) {
-    print(error);
-  }
+    await app.ready(timeout: const Duration(seconds: 5));
+    print(app.describe());
 
-  // Release what each scope created, most recent first.
-  await request.dispose();
-  await app.dispose();
+    // Both requests use the same repository and have their own log.
+    Future<String> handle(Request request) =>
+        app.withBound(request, (scope) async {
+          final handler = await scope.resolveAsync<Handler>();
+          final user = handler.handle();
+          // The async scoped log is now available synchronously to Greeting.
+          final greeting = scope.resolveWith<Greeting, GreetingArgs>((
+            name: user,
+            formal: false,
+          ));
+          greeting.log.lines.add('greeted');
+          return greeting.text;
+        }); // Each log is flushed before the caller gets the result.
+
+    final (first, second) = await (
+      handle(Request('/users/42')),
+      handle(Request('/users/7')),
+    ).wait;
+    print(first);
+    print(second);
+
+    // A separate scope can import modules of its own.
+    await app.withScope((scope) async {
+      // Validation skips Greeting because this scope has no GreetingArgs.
+      print(await scope.validate());
+    }, modules: [Module((r) => r.value<Request>(Request('/users/0')))]);
+  } on ReadyTimeoutException catch (error) {
+    for (final service in error.pending) {
+      print(service);
+    }
+    rethrow;
+  } finally {
+    await app.dispose();
+  }
 }

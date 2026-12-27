@@ -118,10 +118,124 @@ void main() {
       }),
     ]);
 
-    await app.validate();
+    final report = await app.validate();
+    expect(report.checked, 0);
+    expect(report.skipped.single.type, Handler);
+    expect(report.skipped.single.argument, Request);
+    expect(report.skipped.single.named, isNull);
+    expect(() => report.skipped.clear(), throwsUnsupportedError);
     await expectLater(
       app.bind<Request>(Request()).validate(),
       invalid(contains('path: Handler -> Repository')),
+    );
+  });
+
+  test('strict validation reports each skipped factory by qualifier', () async {
+    final app = Component([
+      Module((r) {
+        r.factoryWith<String, int>((_, id) => 'user $id', named: 'profile');
+        r.factoryWith<String, Request>((_, request) => 'ok', named: 'status');
+      }),
+    ]);
+    addTearDown(app.dispose);
+    final report = await app.validate();
+    expect(report.skipped.map((s) => s.named), ['profile', 'status']);
+    expect(report.toString(), contains('needs an argument of type int'));
+    await expectLater(
+      app.validate(strict: true),
+      invalid(
+        allOf(
+          contains('Skipped String (named: profile)'),
+          contains('Skipped String (named: status)'),
+        ),
+      ),
+    );
+    await app.withBound(42, (scope) async {
+      final partial = await scope.validate();
+      expect(partial.checked, 2);
+      expect(partial.skipped.single.named, 'status');
+      final complete = await scope.withBound(
+        Request(),
+        (child) => child.validate(strict: true),
+      );
+      expect(complete.checked, 4);
+      expect(complete.skipped, isEmpty);
+    });
+  });
+
+  test(
+    'an unnamed factory with matching result and argument needs a sample',
+    () async {
+      final app = Component([
+        Module((r) => r.factoryWith<String, String>((_, s) => s.trim())),
+      ]);
+      addTearDown(app.dispose);
+      final report = await app.validate();
+      expect(report.skipped.single.argument, String);
+      expect(app.resolveAll<String>(), isEmpty);
+      expect(
+        () => app.resolve<String>(),
+        throwsA(
+          isA<ResolutionError>().having(
+            (error) => error.message,
+            'message',
+            contains('resolveWith<String, String>'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'validation warms async scoped services for synchronous consumers',
+    () async {
+      var builds = 0;
+      var factories = 0;
+      var closed = 0;
+      final app = Component([
+        Module((r) {
+          r.factory<Settings>((c) => Settings(c()));
+          r.factoryAsync<Handler>((c) async {
+            factories++;
+            return Handler(c(), Repository(c()));
+          });
+          r.scopedAsync<Database>((c) async {
+            builds++;
+            c.resolve<Request>();
+            return Database();
+          }, dispose: (_) => closed++);
+        }),
+      ]);
+      addTearDown(app.dispose);
+      await app.withBound(Request(), (scope) async {
+        final report = await scope.validate();
+        expect(report.checked, 4);
+        await scope.validate();
+        expect(scope.resolve<Database>(), isA<Database>());
+      });
+      expect((builds, factories, closed), (1, 2, 1));
+    },
+  );
+
+  test('reports failed async registrations and skips together', () async {
+    final app = Component([
+      Module((r) {
+        r.factoryAsync<A>((c) async => throw StateError('failed factory'));
+        r.scopedAsync<B>((c) async => throw StateError('failed scope'));
+        r.factoryWith<Handler, Request>((c, req) => Handler(req, c()));
+      }),
+    ]);
+    addTearDown(app.dispose);
+    await expectLater(
+      app.validate(),
+      invalid(
+        allOf(
+          contains('failed factory'),
+          contains('failed scope'),
+          contains('Skipped Handler'),
+          contains('Request'),
+        ),
+      ),
     );
   });
 
@@ -145,6 +259,88 @@ void main() {
 
     await tree().ready();
     await tree().validate();
+  });
+
+  test('validation cannot build a singleton after disposal', () async {
+    var builds = 0;
+    final app = Component([
+      Module((r) {
+        r.singleton<Database>((_) {
+          builds++;
+          return Database();
+        }, dispose: (_) {});
+      }),
+    ]);
+
+    final validation = app.validate();
+    await app.dispose();
+
+    await expectLater(validation, invalid(contains('disposed')));
+    expect(builds, 0);
+  });
+
+  test(
+    'a child closed during parent warm-up cannot build scoped objects',
+    () async {
+      final started = Completer<void>();
+      final gate = Completer<void>();
+      var builds = 0;
+      final app = Component([
+        Module((r) {
+          r.singletonAsync<Database>((_) async {
+            started.complete();
+            await gate.future;
+            return Database();
+          });
+          r.scoped<Clock>((_) {
+            builds++;
+            return Clock();
+          }, dispose: (_) {});
+        }),
+      ]);
+      addTearDown(app.dispose);
+      final child = app.bind<Request>(Request());
+
+      final validation = child.validate();
+      await started.future;
+      await child.dispose();
+      gate.complete();
+
+      await expectLater(validation, invalid(contains('disposed')));
+      expect(builds, 0);
+    },
+  );
+
+  test('validation cannot recreate a singleton in a closed parent', () async {
+    final started = Completer<void>();
+    final gate = Completer<void>();
+    var builds = 0;
+    final app = Component([
+      Module((r) {
+        r.singleton<Clock>((_) {
+          builds++;
+          return Clock();
+        }, dispose: (_) {});
+      }),
+    ]);
+    final child = Component([
+      Module((r) {
+        r.singletonAsync<Database>((_) async {
+          started.complete();
+          await gate.future;
+          return Database();
+        });
+      }),
+    ], parent: app);
+    addTearDown(child.dispose);
+
+    final validation = child.validate();
+    await started.future;
+    await app.dispose();
+    gate.complete();
+
+    await expectLater(validation, invalid(contains('disposed')));
+    expect(builds, 0);
   });
 
   test('builds nothing once the component is being disposed', () async {

@@ -122,6 +122,41 @@ void main() {
     expect(app.bind<int>(42).resolve<Screen>().editor.id, 42);
   });
 
+  test('an unnamed factory can transform an argument of its own type', () {
+    var builds = 0;
+    final app = Component([
+      Module((r) {
+        r.factoryWith<String, String>((c, raw) {
+          builds++;
+          expect(c<String>(), raw);
+          return raw.trim();
+        });
+        r.factoryWith<String, String>(
+          (_, raw) => raw.toUpperCase(),
+          named: #upper,
+        );
+      }),
+    ]);
+    final child = app.bind<Request>(Request());
+
+    expect(child.resolveWith<String, String>(' Ada '), 'Ada');
+    expect(child.resolveWith<String, String>('Bob', named: #upper), 'BOB');
+    expect(builds, 1);
+    expect(() => child.resolve<String>(), throwsA(isA<ResolutionError>()));
+  });
+
+  test('nested arguments do not hide a matching factory', () {
+    final app = Component([
+      Module((r) {
+        r.factoryWith<String, String>((_, raw) => raw.trim());
+        r.factoryWith<Toolbar, String>(
+          (c, raw) => Toolbar(c.resolveWith<String, String>(raw)),
+        );
+      }),
+    ]);
+    expect(app.resolveWith<Toolbar, String>(' Ada ').title, 'Ada');
+  });
+
   test('factoryWith accepts a qualifier', () {
     final app = Component([
       Module((r) {

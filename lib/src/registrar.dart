@@ -99,3 +99,38 @@ abstract interface class Registrar {
     FutureOr<void> Function(T instance)? dispose,
   });
 }
+
+/// Asynchronous factories and scoped builders for the registrar of a [Module].
+///
+/// These are extensions so existing implementations of [Registrar] continue
+/// to work without implementing new methods.
+extension AsyncRegistrations on Registrar {
+  /// Builds a fresh instance on each [Resolver.resolveAsync] call.
+  ///
+  /// The builder sees the requesting component's bindings. The caller owns
+  /// each result. A synchronous lookup always throws a [ResolutionError].
+  void factoryAsync<T extends Object>(
+    Future<T> Function(Resolver c) create, {
+    Object? named,
+  }) => _addAsync(_AsyncFactory<T>((T, named), create));
+
+  /// Builds one instance per requesting component on first [Resolver.resolveAsync].
+  ///
+  /// Concurrent lookups in that scope share a build. After success, synchronous
+  /// lookups return the cached instance. A failed build can be retried.
+  /// [Component.ready] leaves these registrations lazy. The scope awaits
+  /// any build in progress before running [dispose].
+  void scopedAsync<T extends Object>(
+    Future<T> Function(Resolver c) create, {
+    Object? named,
+    FutureOr<void> Function(T instance)? dispose,
+  }) => _addAsync(_AsyncScoped<T>((T, named), create, dispose));
+
+  void _addAsync(_Async<Object> binding) {
+    final registrar = this;
+    if (registrar is! _ModuleRegistrar) {
+      throw UnsupportedError('Async registrations require a Module registrar.');
+    }
+    registrar.add(binding);
+  }
+}

@@ -44,6 +44,21 @@ class Handler {
   Handler(this.request, this.work);
   final Request request;
   final UnitOfWork work;
+
+  String handle() => request.path;
+}
+
+class Transaction {
+  Transaction(this.request);
+  final Request request;
+  bool closed = false;
+
+  Future<String> report() async => request.path;
+  void close() => closed = true;
+}
+
+extension on Database {
+  Future<Transaction> begin(Request request) async => Transaction(request);
 }
 
 class AuditLog {
@@ -135,6 +150,53 @@ void main() {
     expect(released, 1);
   });
 
+  test('two requests share a database and each get a unit of work', () async {
+    final app = Component([
+      Module((r) {
+        r.singleton<Database>((c) => Database());
+        r.scoped<UnitOfWork>((c) => UnitOfWork(c<Database>(), c<Request>()));
+        r.factory<Handler>((c) => Handler(c<Request>(), c<UnitOfWork>()));
+      }),
+    ]);
+    addTearDown(app.dispose);
+    final work = <UnitOfWork>[];
+    Future<String> handle(Request request) => app.withBound(request, (scope) {
+      work.add(scope.resolve<UnitOfWork>());
+      return scope.resolve<Handler>().handle();
+    });
+
+    final (a, b) = await (handle(Request('/a')), handle(Request('/b'))).wait;
+    expect((a, b), ('/a', '/b'));
+    expect(work.first, isNot(same(work.last)));
+    expect(work.first.database, same(work.last.database));
+  });
+
+  test('async scoped services and factories', () async {
+    final appModule = Module((r) {
+      r.singletonAsync<Database>((c) => Database.open('app.db'));
+    });
+    final transactions = Module((r) {
+      r.scopedAsync<Transaction>(
+        (c) async => (await c.resolveAsync<Database>()).begin(c<Request>()),
+        dispose: (tx) => tx.close(),
+      );
+      r.factoryAsync<String>((c) async {
+        final tx = await c.resolveAsync<Transaction>();
+        return tx.report();
+      });
+    });
+    final reports = Component([appModule, transactions]);
+    addTearDown(reports.dispose);
+    late Transaction tx;
+    await reports.withBound(Request('/sales'), (scope) async {
+      final report = await scope.resolveAsync<String>();
+      tx = scope.resolve<Transaction>();
+      expect(report, '/sales');
+      expect(tx.closed, isFalse);
+    });
+    expect(tx.closed, isTrue);
+  });
+
   test('arguments', () {
     final app = Component([
       Module((r) {
@@ -205,7 +267,11 @@ void main() {
 
     expect(app.resolve<UserRepository>().load(1), isNotNull);
     expect(app.resolve<UserRepository>().database, isA<FakeDatabase>());
-    await app.bind<Request>(Request('/')).validate();
+    final report = await app.withBound(
+      Request('/'),
+      (scope) => scope.validate(),
+    );
+    expect(report.skipped, isEmpty);
   });
 
   test('the rest of the API', () {

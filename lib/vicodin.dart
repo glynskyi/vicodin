@@ -23,6 +23,10 @@
 /// * [Registrar.singleton] builds one instance for the component that imports
 ///   the module, shared with all of its children.
 ///
+/// Each lifetime also supports asynchronous builders. [Component.ready]
+/// starts async singletons. [Resolver.resolveAsync] can build any of the
+/// three on demand. Use [Component.describe] to inspect a running component.
+///
 /// The container has no global state, no code generation and no reflection. It
 /// is pure Dart, so it works the same on the Dart VM, Flutter, the web and
 /// WebAssembly.
@@ -33,6 +37,7 @@ import 'dart:async';
 import 'package:ktx/collections.dart';
 
 part 'src/component.dart';
+part 'src/diagnostics.dart';
 part 'src/errors.dart';
 part 'src/module.dart';
 part 'src/registrar.dart';
