@@ -3,7 +3,7 @@ description: >-
   Lightweight dependency injection container for Dart & Flutter. Hierarchical
   scopes, modules, scoped services, async singletons, graph validation. No code
   generation or reflection.
-version: 2.2.0
+version: 2.2.1
 repository: https://github.com/glynskyi/vicodin
 issue_tracker: https://github.com/glynskyi/vicodin/issues
 topics:

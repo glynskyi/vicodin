@@ -1,3 +1,13 @@
+## 2.2.1
+
+### Documentation
+
+* The README now links to four [interactive examples](https://glynskyi.github.io/vicodin/).
+  Try graph validation, parallel requests, user sessions and async startup
+  in your browser and copy the runnable Dart code.
+* Moved installation and the complete quick start closer to the top of
+  the README. The library API, behavior and dependencies are unchanged.
+
 ## 2.2.0
 
 ### Added
