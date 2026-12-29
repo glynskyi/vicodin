@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vicodin — Dependency injection for Dart &amp; Flutter</title>
+  <meta name="description" content="Try Vicodin in your browser. Validate a dependency graph, isolate concurrent requests, switch Flutter profiles, and diagnose slow startup with runnable Dart examples.">
+  <meta name="theme-color" content="#087462">
+  <link rel="canonical" href="https://glynskyi.github.io/vicodin/">
+  <meta property="og:title" content="Vicodin · Dependency injection for Dart &amp; Flutter">
+  <meta property="og:description" content="Four interactive examples with live output and runnable Dart code.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://glynskyi.github.io/vicodin/">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="fonts/geist.woff2">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="playground.js"></script>
+  <script defer src="vicodin.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="tree" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4m-7 4v-4h14v4"/></symbol>
+    <symbol id="routes" viewBox="0 0 24 24"><path d="M3 7h17m-4-4 4 4-4 4m5 6H4m4-4-4 4 4 4"/></symbol>
+    <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3.5"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a3.5 3.5 0 0 1 0 6.5m2 4a5 5 0 0 1 4 5V21"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m8 0h8"/></symbol>
+    <symbol id="brackets" viewBox="0 0 24 24"><path d="m7 6-6 6 6 6M17 6l6 6-6 6M14 4l-4 16"/></symbol>
+    <symbol id="add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="remove" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6m0 6 7-7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6m-5-3 2-2a5.65 5.65 0 0 1 8 8l-2 2m-4 4-2 2a5.65 5.65 0 0 1-8-8l2-2"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C8.5 3.5 5 3 2 4v15c3-1 6.5-.5 10 2 3.5-2.5 7-3 10-2V4c-3-1-6.5-.5-10 2v15"/></symbol>
+    <symbol id="heart" viewBox="0 0 24 24"><path d="M12 21 3.8 13A5.7 5.7 0 0 1 12 5a5.7 5.7 0 0 1 8.2 8Z"/></symbol>
+  </svg>
+  <header>
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href="./"><img src="mark.svg" width="37" height="37" alt="">Vicodin</a>
+      <a class="version" href="https://pub.dev/packages/vicodin/changelog">v{{version}}</a>
+      <a class="nav-examples" href="#examples">Examples</a>
+      <a class="nav-docs" href="https://pub.dev/documentation/vicodin/latest/">API docs <svg><use href="#external"/></svg></a>
+      <a class="github" href="https://github.com/glynskyi/vicodin" aria-label="GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .7a11.5 11.5 0 0 0-3.63 22.42c.58.1.79-.25.79-.56v-2.16c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.71.08-.71 1.16.08 1.76 1.19 1.76 1.19 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.12-3.04 0 0 .97-.31 3.16 1.17a11 11 0 0 1 5.76 0c2.2-1.48 3.16-1.17 3.16-1.17.64 1.58.24 2.75.12 3.04.74.8 1.19 1.83 1.19 3.08 0 4.42-2.69 5.4-5.25 5.69.42.36.78 1.06.78 2.14v3.16c0 .31.21.67.79.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <a class="pub" href="https://pub.dev/packages/vicodin">pub.dev <svg><use href="#external"/></svg></a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero wrap">
+      <div>
+        <h1>Dependency injection<br>for <em>Dart &amp; Flutter.</em></h1>
+        <p>Give each request its own services. Share what belongs to the app. Vicodin handles cleanup without code generation.</p>
+        <div class="actions">
+          <a class="primary" href="#examples">Try examples <svg class="down"><use href="#arrow"/></svg></a>
+          <button type="button" class="command" data-copy="install" aria-label="Copy install command">
+            <span aria-hidden="true">$</span> <code id="install">dart pub add vicodin</code>
+            <svg><use href="#copy"/></svg>
+          </button>
+        </div>
+      </div>
+      <img class="illustration" src="graph.svg" width="520" height="320" alt="">
+    </section>
+    <section class="wrap" id="examples" aria-labelledby="heading">
+      <div class="row heading">
+        <h2 id="heading">Interactive examples</h2>
+        <span class="local"><i></i>Runs in your browser</span>
+      </div>
+      <div class="workbench">
+        <nav class="switcher" aria-label="Choose an example">
+          <a href="#validation" aria-current="location"><svg><use href="#tree"/></svg>Graph validation</a>
+          <a href="#requests"><svg><use href="#routes"/></svg>Parallel requests</a>
+          <a href="#sessions"><svg><use href="#users"/></svg>User sessions</a>
+          <a href="#startup"><svg><use href="#clock"/></svg>Async startup</a>
+        </nav>
+        <div class="workspace">
+          <div class="exercise">
+            <div class="row title">
+              <h3 id="title">Catch a missing dependency</h3>
+              <button type="button" class="icon" data-copy="link" title="Copy example link" aria-label="Copy example link"><svg><use href="#link"/></svg></button>
+            </div>
+            <p id="description">The profile repository needs an API client. Register its missing token store to complete the dependency graph.</p>
+            <div id="diagram"></div>
+            <div class="controls">
+              <button type="button" id="run" class="primary" disabled><svg><use href="#add"/></svg><span>Register TokenStore</span></button>
+              <label id="option" hidden><input type="checkbox"><span></span></label>
+            </div>
+          </div>
+          <section class="console" aria-label="Example output and source">
+            <div class="bar">
+              <button type="button" id="show-output" aria-pressed="true" aria-controls="output"><svg><use href="#terminal"/></svg>Output</button>
+              <button type="button" id="show-code" aria-pressed="false" aria-controls="code"><svg><use href="#brackets"/></svg>Dart code</button>
+              <button type="button" class="icon" data-copy="view" aria-label="Copy output" title="Copy output"><svg><use href="#copy"/></svg></button>
+              <button type="button" class="icon" id="expand-view" aria-label="Expand console" title="Expand console"><svg><use href="#expand"/></svg></button>
+            </div>
+            <div id="output" tabindex="0" role="log" aria-label="Output">
+              <p id="status">Loading Vicodin…</p>
+              <pre id="log"></pre>
+              <noscript>Enable JavaScript to run these examples or <a href="https://github.com/glynskyi/vicodin/tree/master/site/examples">view the Dart files on GitHub</a>.</noscript>
+            </div>
+            <pre id="code" tabindex="0" aria-label="Runnable Dart source" hidden></pre>
+          </section>
+        </div>
+      </div>
+      <div class="note"><span id="note">Validation runs real builders. Use fakes for services that access a database or network.</span><a id="guide" href="https://github.com/glynskyi/vicodin#testing">Testing guide <svg><use href="#arrow"/></svg></a></div>
+    </section>
+    <section class="wrap next" aria-label="Get started">
+      <a href="https://github.com/glynskyi/vicodin#quick-start"><svg><use href="#book"/></svg><span>Quick start<small>Build your first Dart component</small></span><svg><use href="#arrow"/></svg></a>
+      <a href="https://github.com/glynskyi/vicodin/tree/master/example/flutter"><svg><use href="#users"/></svg><span>Flutter example<small>Switch profiles and run widget tests</small></span><svg><use href="#arrow"/></svg></a>
+      <a href="https://pub.dev/packages/vicodin"><svg><use href="#heart"/></svg><span>Like Vicodin on pub.dev<small>Help other developers discover it</small></span><svg><use href="#external"/></svg></a>
+    </section>
+  </main>
+  <footer class="wrap"><span>Vicodin · Dart 3.14+ · MIT</span><a href="https://pub.dev/documentation/vicodin/latest/">API docs</a><a href="https://github.com/glynskyi/vicodin/issues">Report an issue</a><a href="licenses.txt">Licenses</a></footer>
+  <dialog aria-label="Expanded console"></dialog>
+  <div id="notice" role="status"></div>
+  <script type="application/json" id="sources">{{examples}}</script>
+</body>
+</html>

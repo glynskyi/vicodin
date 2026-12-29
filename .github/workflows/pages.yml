@@ -1,0 +1,47 @@
+name: Interactive examples
+
+on:
+  push:
+    branches: [master]
+    paths: ['site/**', 'lib/**', 'pubspec.yaml', 'LICENSE', '.github/workflows/pages.yml']
+  pull_request:
+    paths: ['site/**', 'lib/**', 'pubspec.yaml', 'LICENSE', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+      - run: dart analyze --fatal-infos site
+      - run: dart test site/examples_test.dart
+      - run: dart test -p chrome -c dart2js site/examples_test.dart
+      - run: node --check site/static/playground.js
+      - run: dart run site/build.dart
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/master'
+        with:
+          path: build/pages
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    steps:
+      - name: Deploy examples
+        id: deployment
+        uses: actions/deploy-pages@v5

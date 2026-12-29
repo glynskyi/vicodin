@@ -6,66 +6,25 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
 A lightweight **dependency injection (DI) container** for Dart and Flutter.
-Compose modules into an immutable component. A factory in the root module
-sees the request that called it, so two requests can run at once with their
-own services and a shared database.
+Give each request its own services, share a database across requests, and
+let Vicodin release resources when a scope ends. No code generation or
+reflection.
 
-```dart
-final app = Component([
-  Module((r) {
-    r.singleton<Database>((_) => Database(), dispose: (db) => db.close());
-    r.scoped<UnitOfWork>((c) => UnitOfWork(c<Database>(), c<Request>()));
-    r.factory<Handler>((c) => Handler(c<Request>(), c<UnitOfWork>()));
-  }),
-]);
+**[Try Vicodin in your browser](https://glynskyi.github.io/vicodin/)** ·
+[API reference](https://pub.dev/documentation/vicodin/latest/) ·
+[Flutter sample](https://github.com/glynskyi/vicodin/tree/master/example/flutter)
 
-Future<String> handle(Request request) => app.withBound(request, (scope) {
-  return scope.resolve<Handler>().handle();
-});
+## Interactive examples
 
-try {
-  final (a, b) = await (handle(Request('/a')), handle(Request('/b'))).wait;
-  print((a, b));
-} finally {
-  await app.dispose();
-}
-```
+Each example runs Vicodin in your browser. Change the inputs, inspect the
+output, then copy the complete program from **Dart code**.
 
-See the [runnable example](https://github.com/glynskyi/vicodin/blob/master/example/example.dart)
-for two asynchronous requests and a typed argument.
-
-## Why vicodin
-
-- **Hierarchical scopes.** Handle two requests at once. Each gets its own
-  scoped services and shares the same app-level singletons. `withBound` and
-  `withScope` await cleanup even when the operation fails.
-- **Async startup.** Await shared services with `ready()`, set a deadline
-  and see which dependencies failed or are still starting. Use `describe()`
-  to inspect a component without running its builders.
-- **Async factories.** Pass an argument with `resolveWithAsync` inside the
-  current transaction. Load a group of plugins with `resolveAllAsync`.
-- **Testing and graph validation.** Swap services with `overrides` and use
-  `validate()` in a test. It runs builders, so supply fakes for external
-  resources and bind sample arguments for parameterized factories.
-- **Pure Dart.** No code generation, no build step, no reflection. It runs the
-  same on the Dart VM, Flutter, the web and WebAssembly. The only dependency is
-  [ktx](https://pub.dev/packages/ktx), a small pure Dart package of collection
-  operators that has no dependencies of its own.
-- **No global state.** There is no static service locator. A component is an
-  ordinary object that you create, pass around and throw away, so every test
-  can build its own.
-- **Immutable after composition.** Nothing can be registered, replaced or
-  reset at runtime, which rules out registration-order bugs.
-- **Three lifetimes, one rule.** Factory, scoped and singleton, and an instance
-  that a component caches always resolves its dependencies from that
-  component. A singleton can never capture something shorter-lived.
-- **Runtime values are just bindings.** `bind` creates a child scope that
-  carries a value such as the current request or user, and everything built
-  below can depend on it.
-- **Errors that tell you what to fix.** Circular dependencies are detected,
-  and every error shows the resolution path:
-  `CheckoutPage -> CartService -> Clock`.
-- **Your classes never import it.** Dependencies arrive through constructors.
+| Try it | What to look for |
+| --- | --- |
+| [Graph validation](https://glynskyi.github.io/vicodin/#validation) | Follow the error path to a missing token store. Register it and run `validate()` again. |
+| [Parallel requests](https://glynskyi.github.io/vicodin/#requests) | Fail one request and watch `withBound()` close both transactions independently. |
+| [User sessions](https://glynskyi.github.io/vicodin/#sessions) | Switch users and follow the lifecycle of each profile's view model. |
+| [Async startup](https://glynskyi.github.io/vicodin/#startup) | Change the `ready()` timeout to find the dependency holding up startup. |
 
 ## Install
 
@@ -73,9 +32,12 @@ for two asynchronous requests and a typed argument.
 dart pub add vicodin
 ```
 
-Vicodin 2 requires Dart 3.14 or later.
+Vicodin 2 requires Dart 3.14 or later. For Flutter apps, use `flutter pub add vicodin`.
 
 ## Quick start
+
+Save this program as `bin/main.dart` and run `dart run bin/main.dart`.
+The two lookups share a single database, so the program prints `true`.
 
 ```dart
 import 'package:vicodin/vicodin.dart';
@@ -112,6 +74,39 @@ Inside a builder, `c` is a `Resolver`. `c()` is short for `c.resolve()`, and
 the type is inferred from the constructor parameter it is passed to. Always
 resolve through `c` inside a builder: it carries the resolution path that makes
 cycle detection and error messages work.
+
+## Why Vicodin
+
+- **Hierarchical scopes.** Handle two requests at once. Each gets its own
+  scoped services and shares the same app-level singletons. `withBound` and
+  `withScope` await cleanup even when the operation fails.
+- **Async startup.** Await shared services with `ready()`, set a deadline
+  and see which dependencies failed or are still starting. Use `describe()`
+  to inspect a component without running its builders.
+- **Async factories.** Pass an argument with `resolveWithAsync` inside the
+  current transaction. Load a group of plugins with `resolveAllAsync`.
+- **Testing and graph validation.** Swap services with `overrides` and use
+  `validate()` in a test. It runs builders, so supply fakes for external
+  resources and bind sample arguments for parameterized factories.
+- **Pure Dart.** No code generation, no build step, no reflection. It runs the
+  same on the Dart VM, Flutter, the web and WebAssembly. The only dependency is
+  [ktx](https://pub.dev/packages/ktx), a small pure Dart package of collection
+  operators that has no dependencies of its own.
+- **No global state.** There is no static service locator. A component is an
+  ordinary object that you create, pass around and throw away, so every test
+  can build its own.
+- **Immutable after composition.** Nothing can be registered, replaced or
+  reset at runtime, which rules out registration-order bugs.
+- **Three lifetimes, one rule.** Factory, scoped and singleton, and an instance
+  that a component caches always resolves its dependencies from that
+  component. A singleton can never capture something shorter-lived.
+- **Runtime values are just bindings.** `bind` creates a child scope that
+  carries a value such as the current request or user, and everything built
+  below can depend on it.
+- **Errors that tell you what to fix.** Circular dependencies are detected,
+  and every error shows the resolution path:
+  `CheckoutPage -> CartService -> Clock`.
+- **Your classes never import it.** Dependencies arrive through constructors.
 
 ## Lifetimes
 
@@ -182,6 +177,10 @@ Prefer a type of your own or a record for bound values. A bare `String` or
 `int` would satisfy every other request for that type.
 
 ### Automatic cleanup
+
+[Run two parallel requests](https://glynskyi.github.io/vicodin/#requests)
+or [read the complete Dart example](https://github.com/glynskyi/vicodin/blob/master/example/example.dart)
+with async services and a typed argument.
 
 For a single operation, `withBound` binds a value and runs a callback in the
 child. Two callbacks can run at the same time and finish in either order.
@@ -604,3 +603,9 @@ Behaviour that changed:
   `overrides` to replace one.
 - A missing registration throws `ResolutionError`, which is still a
   `StateError`.
+
+## Support
+
+If Vicodin helped you catch a bug or simplify your app,
+[a like on pub.dev](https://pub.dev/packages/vicodin) helps other developers find it.
+For bugs and feature requests, [open an issue](https://github.com/glynskyi/vicodin/issues).
