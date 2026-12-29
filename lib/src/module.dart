@@ -6,6 +6,15 @@ typedef _Key = (Type, Object?);
 String _label(_Key key) =>
     key.$2 == null ? '${key.$1}' : '${key.$1} (named: ${key.$2})';
 
+void _checkArgument<T, A>(Object? named, String method) {
+  if (A == Object) {
+    throw ArgumentError(
+      'The argument type of ${_label((T, named))} could not be inferred. '
+      'Write it explicitly, for example r.$method<Editor, EditorArgs>(...).',
+    );
+  }
+}
+
 /// A reusable set of registrations.
 ///
 /// A module only describes how objects are built. It holds no instances, so
@@ -70,13 +79,7 @@ final class _ModuleRegistrar(final Map<_Key, _Binding<Object>> bindings)
     T Function(Resolver c, A arg) create, {
     Object? named,
   }) {
-    if (A == Object) {
-      throw ArgumentError(
-        'The argument type of ${_label((T, named))} could not be inferred. '
-        'Write it explicitly, for example '
-        'r.factoryWith<Editor, EditorArgs>(...).',
-      );
-    }
+    _checkArgument<T, A>(named, 'factoryWith');
     add(_Factory<T>((T, named), (c) => create(c, c.resolve<A>()), arg: A));
   }
 
@@ -108,6 +111,12 @@ sealed class _Binding<T extends Object>(
   final FutureOr<void> Function(T instance)? _dispose,
 ]) {
   bool get disposable => _dispose != null;
+
+  /// The argument required by a parameterized factory, if any.
+  Type? get argument => switch (this) {
+    _Factory(:final arg) || _AsyncFactory(:final arg) => arg,
+    _ => null,
+  };
 
   /// Calls the disposer from inside the class, where `T` is known exactly.
   FutureOr<void> disposeOf(Object instance) => _dispose?.call(instance as T);
@@ -161,8 +170,11 @@ final class _AsyncScoped<T extends Object>(
   super._dispose,
 ]) extends _Async<T>;
 
-final class _AsyncFactory<T extends Object>(super.key, super.create)
-    extends _Async<T>;
+final class _AsyncFactory<T extends Object>(
+  super.key,
+  super.create, {
+  final Type? arg,
+}) extends _Async<T>;
 
 /// One asynchronous build, including any dependencies it is waiting on.
 final class _Pending<T extends Object>(final _Async<T> binding) {

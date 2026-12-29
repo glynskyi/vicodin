@@ -114,6 +114,25 @@ extension AsyncRegistrations on Registrar {
     Object? named,
   }) => _addAsync(_AsyncFactory<T>((T, named), create));
 
+  /// Builds a fresh instance asynchronously with a typed argument.
+  ///
+  /// Use [AsyncResolution.resolveWithAsync] to pass the argument without
+  /// creating a new scope, or bind an `A` for [Resolver.resolveAsync].
+  /// The caller owns the result. [Component.ready] leaves factories lazy.
+  void factoryWithAsync<T extends Object, A extends Object>(
+    Future<T> Function(Resolver c, A arg) create, {
+    Object? named,
+  }) {
+    _checkArgument<T, A>(named, 'factoryWithAsync');
+    _addAsync(
+      _AsyncFactory<T>(
+        (T, named),
+        (c) async => create(c, await c.resolveAsync<A>()),
+        arg: A,
+      ),
+    );
+  }
+
   /// Builds one instance per requesting component on first [Resolver.resolveAsync].
   ///
   /// Concurrent lookups in that scope share a build. After success, synchronous

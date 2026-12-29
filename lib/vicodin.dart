@@ -25,7 +25,9 @@
 ///
 /// Each lifetime also supports asynchronous builders. [Component.ready]
 /// starts async singletons. [Resolver.resolveAsync] can build any of the
-/// three on demand. Use [Component.describe] to inspect a running component.
+/// three on demand. Use [AsyncResolution.resolveWithAsync] for a typed
+/// argument and [AsyncResolution.resolveAllAsync] for mixed groups.
+/// [Component.describe] inspects a running component without building it.
 ///
 /// The container has no global state, no code generation and no reflection. It
 /// is pure Dart, so it works the same on the Dart VM, Flutter, the web and

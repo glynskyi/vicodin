@@ -12,6 +12,56 @@ class NamedPlugin implements Plugin {
 }
 
 void main() {
+  test('a later async factory fails before any sync factory runs', () async {
+    var builds = 0;
+    final app = Component([
+      Module((r) {
+        r.factory<Plugin>((_) {
+          builds++;
+          return NamedPlugin('local');
+        });
+        r.factoryAsync<Plugin>((_) async => NamedPlugin('remote'), named: #web);
+      }),
+    ]);
+    addTearDown(app.dispose);
+    await app.ready();
+    expect(() => app.resolveAll<Plugin>(), throwsA(isA<ResolutionError>()));
+    expect(builds, 0);
+  });
+
+  test('preflight accounts for cache ownership and shadowing', () async {
+    var builds = 0;
+    final app = Component([
+      Module((r) {
+        r.singletonAsync<Plugin>((_) async => NamedPlugin('shared'));
+        r.scopedAsync<Plugin>((_) async => NamedPlugin('per scope'), named: 1);
+        r.factoryAsync<Plugin>((_) async => NamedPlugin('hidden'), named: 2);
+      }),
+    ]);
+    addTearDown(app.dispose);
+    final child = Component([
+      Module((r) {
+        r.factory<Plugin>((_) {
+          builds++;
+          return NamedPlugin('child');
+        }, named: 2);
+      }),
+    ], parent: app);
+    addTearDown(child.dispose);
+    await app.resolveAsync<Plugin>(named: 1);
+    expect(() => child.resolveAll<Plugin>(), throwsStateError);
+    await app.ready();
+    expect(() => child.resolveAll<Plugin>(), throwsStateError);
+    expect(builds, 0);
+    await child.resolveAsync<Plugin>(named: 1);
+    expect(child.resolveAll<Plugin>().map((p) => p.name), [
+      'child',
+      'shared',
+      'per scope',
+    ]);
+    expect(builds, 1);
+  });
+
   test('returns every registration of the type, nearest first', () {
     final app = Component([
       Module((r) {

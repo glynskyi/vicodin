@@ -1,3 +1,28 @@
+## 2.2.0
+
+### Added
+
+* `factoryWithAsync<T, A>` and `resolveWithAsync<T, A>` pass a typed argument
+  across awaits while keeping the current scope. Validation waits for these
+  factories when a sample is available and reports missing samples.
+* `resolveAllAsync<T>()` runs mixed groups concurrently in lookup order.
+  A `ParallelWaitError` exposes partial results and individual failures.
+  `tryResolveAsync<T>()` returns null only for missing registrations.
+* `ReadyTimeoutException.failures` preserves the registrations, original
+  errors and stack traces of singletons that already failed during startup.
+* `dispose(timeout: ...)` limits the caller's wait. Cleanup continues in
+  order. Inspect `disposalProgress` or `DisposalTimeoutException.progress`
+  to see which builds or callbacks are unfinished.
+* `RegistrationInfo.argument` exposes the argument type of a parameterized
+  factory. The public `Resolver` and `Registrar` interfaces are unchanged.
+
+### Fixed
+
+* `resolveAll()` now checks all direct matches for async requirements before
+  invoking any synchronous factories.
+* The Flutter example replaces the profile scope when the user or root
+  changes and reports asynchronous cleanup failures. Widget tests cover both.
+
 ## 2.1.0
 
 ### Added

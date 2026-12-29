@@ -62,8 +62,12 @@ abstract interface class Resolver {
   ///
   /// Registrations of the nearest component come first, in the order they
   /// were registered. A registration that is shadowed by a nearer one with
-  /// the same qualifier is left out, and so is one made with
-  /// [Registrar.factoryWith] while its argument is not available.
+  /// the same qualifier is left out, and so is a parameterized factory
+  /// while its argument is not available.
+  ///
+  /// Throws before invoking builders if a match requires an async lookup.
+  /// Use [AsyncResolution.resolveAllAsync] for mixed groups. A synchronous
+  /// builder can still fail after earlier builders have run.
   List<T> resolveAll<T extends Object>();
 
   /// Returns the dependency registered for `T`, awaiting asynchronous builders.
@@ -90,6 +94,55 @@ abstract interface class Resolver {
   /// Prefer a type of your own or a record over a bare [String] or [int],
   /// which would also satisfy every other request for that type.
   Component bind<T extends Object>(T value, {Object? named});
+}
+
+/// Async lookups on a [Component] or the resolver supplied to a builder.
+///
+/// Forwarding arguments and enumerating matches need access to Vicodin's
+/// registrations. Those two methods throw [UnsupportedError] for third-party
+/// implementations of [Resolver].
+extension AsyncResolution on Resolver {
+  // Keep the public Resolver interface implementable by existing clients.
+  (Component, _Frame?) get _context => switch (this) {
+    final Component c => (c, c._via),
+    final _Frame frame => (frame.component, frame.active),
+    _ => throw UnsupportedError('This lookup requires a Vicodin resolver.'),
+  };
+
+  /// Resolves `T` asynchronously, returning null only if it is unregistered.
+  ///
+  /// Failures inside the builder (including missing dependencies) propagate.
+  Future<T?> tryResolveAsync<T extends Object>({Object? named}) async {
+    if (!has<T>(named: named)) return null;
+    return resolveAsync<T>(named: named);
+  }
+
+  /// Resolves `T` with [arg] available to factories across awaits.
+  ///
+  /// The requesting scope keeps its cached instances. A parameterized
+  /// target must declare exactly `A`. Other factories can forward the
+  /// argument to nested factories. See [AsyncRegistrations.factoryWithAsync].
+  Future<T> resolveWithAsync<T extends Object, A extends Object>(
+    A arg, {
+    Object? named,
+  }) async {
+    final (component, via) = _context;
+    return component._getWithAsync<T, A>(arg, named, via);
+  }
+
+  /// Resolves all matches concurrently in [Resolver.resolveAll] order.
+  ///
+  /// Waits for every result. If any build fails, throws a [ParallelWaitError]
+  /// with successful values and [AsyncError]s at their original indices.
+  /// The caller still owns factory results, including partial successes.
+  Future<List<T>> resolveAllAsync<T extends Object>() async {
+    final (component, via) = _context;
+    final matches = component._matches<T>();
+    return [
+      for (final (binding, _) in matches)
+        component._getAsync<T>(binding.key.$2, via),
+    ].wait;
+  }
 }
 
 /// Short-lived child components for a single operation.

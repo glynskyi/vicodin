@@ -5,20 +5,34 @@
 [![build](https://github.com/glynskyi/vicodin/actions/workflows/ci.yml/badge.svg)](https://github.com/glynskyi/vicodin/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-A simple, lightweight **dependency injection (DI) container** for Dart and
-Flutter. Describe how your objects are built in modules, compose the modules
-into an immutable inversion of control (IoC) container called a component, and
-ask it for what you need.
+A lightweight **dependency injection (DI) container** for Dart and Flutter.
+Compose modules into an immutable component. A factory in the root module
+sees the request that called it, so two requests can run at once with their
+own services and a shared database.
 
 ```dart
-final appModule = Module((r) {
-  r.singleton<Database>((c) => Database(), dispose: (db) => db.close());
-  r.factory<UserRepository>((c) => UserRepository(c()));
+final app = Component([
+  Module((r) {
+    r.singleton<Database>((_) => Database(), dispose: (db) => db.close());
+    r.scoped<UnitOfWork>((c) => UnitOfWork(c<Database>(), c<Request>()));
+    r.factory<Handler>((c) => Handler(c<Request>(), c<UnitOfWork>()));
+  }),
+]);
+
+Future<String> handle(Request request) => app.withBound(request, (scope) {
+  return scope.resolve<Handler>().handle();
 });
 
-final app = Component([appModule]);
-final users = app.resolve<UserRepository>();
+try {
+  final (a, b) = await (handle(Request('/a')), handle(Request('/b'))).wait;
+  print((a, b));
+} finally {
+  await app.dispose();
+}
 ```
+
+See the [runnable example](https://github.com/glynskyi/vicodin/blob/master/example/example.dart)
+for two asynchronous requests and a typed argument.
 
 ## Why vicodin
 
@@ -26,8 +40,10 @@ final users = app.resolve<UserRepository>();
   scoped services and shares the same app-level singletons. `withBound` and
   `withScope` await cleanup even when the operation fails.
 - **Async startup.** Await shared services with `ready()`, set a deadline
-  and see which dependencies are still starting. Use `describe()` to inspect
-  a component without running its builders.
+  and see which dependencies failed or are still starting. Use `describe()`
+  to inspect a component without running its builders.
+- **Async factories.** Pass an argument with `resolveWithAsync` inside the
+  current transaction. Load a group of plugins with `resolveAllAsync`.
 - **Testing and graph validation.** Swap services with `overrides` and use
   `validate()` in a test. It runs builders, so supply fakes for external
   resources and bind sample arguments for parameterized factories.
@@ -102,7 +118,9 @@ cycle detection and error messages work.
 | Registration | Built | Resolves its dependencies from | Disposed |
 | --- | --- | --- | --- |
 | `r.factory<T>` | on every request | the component that asked | by the caller |
+| `r.factoryWith<T, A>` | on every request with an argument | the component that asked | by the caller |
 | `r.factoryAsync<T>` | on every `resolveAsync` | the component that asked | by the caller |
+| `r.factoryWithAsync<T, A>` | on every async request with an argument | the component that asked | by the caller |
 | `r.scoped<T>` | once per component that asks | that component | with that component |
 | `r.scopedAsync<T>` | on first `resolveAsync` per component | that component | with that component |
 | `r.singleton<T>` | once, on first use | the component that imports the module | with that component |
@@ -215,6 +233,36 @@ the same argument type as the registration. `resolveWith` makes the argument
 available to factories during this resolution. Scoped instances and
 singletons keep coming from the component you called.
 
+### Async factories with arguments
+
+Two receipts can use different IDs and the same scoped transaction.
+
+```dart
+r.factoryWithAsync<Receipt, int>((c, id) async {
+  final tx = await c.resolveAsync<Transaction>();
+  return tx.loadReceipt(id);
+});
+
+final (a, b) = await (
+  request.resolveWithAsync<Receipt, int>(1),
+  request.resolveWithAsync<Receipt, int>(2),
+).wait;
+```
+
+`resolveWithAsync<T, A>` keeps the current scope. Nested factories can read
+`A` even after an await. A parameterized target must declare exactly `A`.
+This also works for synchronous factories. The older `resolveWith` lets the
+builder look up its argument among all visible bindings, so an unrelated
+type argument could leave a default value in use.
+
+Use `withBound` when you want a new scope with a fresh transaction. Inside
+it, `resolveAsync<Receipt>()` can read a bound `int` directly. Prefer
+`factoryWithAsync<Receipt, int>` to `factoryWith<Future<Receipt>, int>`
+for asynchronous work. Validation waits for the former. The latter is a
+synchronous registration whose value happens to be a future.
+
+### Passing a factory to a constructor
+
 To let a class create objects on demand without knowing about the container,
 register a function:
 
@@ -238,6 +286,27 @@ r.singleton<Api>((c) => Api('https://example.com'), named: Env.production);
 final api = app.resolve<Api>(named: Env.staging);
 final all = app.resolveAll<Api>(); // every Api, whatever its qualifier
 ```
+
+### Mixed groups and optional services
+
+```dart
+final plugins = await app.resolveAllAsync<Plugin>();
+final analytics = await app.tryResolveAsync<Analytics>(named: 'metrics');
+```
+
+Both group lookups match the exact type and return the nearest registrations
+first, in registration order. They skip shadowed entries and factories with
+no available argument. An empty group returns an empty list.
+
+`resolveAllAsync` starts the matches together and waits for all of them.
+If any fail, catch `ParallelWaitError<List<Plugin?>, List<AsyncError?>>`
+from `dart:async`. Its `values` and `errors` lists use the same positions as
+the results. The caller still owns successful factory results. The scope
+owns cached services.
+
+`resolveAll` checks all direct matches for async requirements before
+running any builders. A builder itself can still throw. `tryResolveAsync`
+returns null only for an absent registration. Builder errors propagate.
 
 ## Async singletons
 
@@ -310,12 +379,18 @@ try {
   for (final service in error.pending) {
     print(service);
   }
+  for (final failure in error.failures) {
+    print('Failed to start $failure');
+  }
   rethrow;
 }
 ```
 
 The deadline covers the entire startup, including parents. The exception
 lists the singletons still building and their unfinished direct requests.
+`failures` records errors observed by this call before its deadline. Each
+entry has `type`, `named`, `depth`, `error` and `stackTrace`. The message
+only includes registration labels. Retrying starts a fresh report.
 A child waiting for its parent may have no builds of its own yet. Timing out
 leaves the builds running. A later `ready()` joins them. If a builder can
 hang indefinitely, set a timeout on its I/O too, since disposal waits for
@@ -335,7 +410,9 @@ Each entry includes its type, qualifier, kind, state and outstanding async
 requests. `depth` measures how many parents away the registration is.
 `cacheDepth` tells you where the instance lives. A service registered in
 the parent and scoped to the child has depth 1 and cache depth 0.
-Snapshots contain no service instances. They show requests made so far,
+For parameterized factories, `argument` gives the required type.
+`factoryWithAsync` has kind `RegistrationKind.factoryAsync` and a non-null
+`argument`. Snapshots contain no service instances. They show requests made so far,
 including ones the builder started without awaiting.
 
 ## Disposal
@@ -352,6 +429,24 @@ await app.dispose();
 
 Whoever creates a component disposes it. Disposing a parent does not dispose
 its children.
+
+To put a deadline on your own wait, pass `timeout`. The cleanup still runs
+in order. The snapshot reports any unfinished cached builds, the active
+callback and the remaining callbacks (including the active one).
+
+```dart
+try {
+  await app.dispose(timeout: const Duration(seconds: 5));
+} on DisposalTimeoutException catch (error) {
+  print(error.progress);
+  rethrow;
+}
+```
+
+Read `app.disposalProgress` again to see what changed, even after lookups
+have stopped. Another `await app.dispose()` waits for the same cleanup
+and reports any late failures. `withBound` and `withScope` always wait for
+the full cleanup, including builds that outlive a `ready()` timeout.
 
 ## Testing
 
@@ -389,17 +484,24 @@ test('the dependency graph is complete', () async {
 });
 ```
 
-The report counts checked registrations and lists every `factoryWith`
-skipped for lack of an argument. Each entry has `type`, `named` and
-`argument`. Use `validate(strict: true)` to turn skips into validation
+The report counts checked registrations and lists every `factoryWith` or
+`factoryWithAsync` skipped for lack of an argument. Each entry has `type`,
+`named` and `argument`. Use `validate(strict: true)` to turn skips into validation
 errors. Supply a sample with `withBound` or test the factory directly with
-`resolveWith` when its result and argument share a type.
+`resolveWith` or `resolveWithAsync` when its result and argument share a type.
+
+Graph validation covers the branches your builders actually execute. As in
+`ready()`, async singletons in parents start even if a child shadows them.
+Replace external services with `overrides` at their owner to avoid starting
+the real services. Validation also warms async scoped registrations. Test
+your first real request in a fresh scope to catch synchronous consumers
+that rely on this warm-up.
 
 ## Flutter
 
-Vicodin has no Flutter dependency and needs no widgets. Create the component
-before `runApp` and hand it to your app; create a child scope where a screen or
-a flow begins and dispose it where it ends.
+Vicodin has no Flutter dependency. Create the component before `runApp` and
+pass it to your app. Key a profile screen by its component and stable user ID
+so Flutter replaces the state when either changes.
 
 ```dart
 Future<void> main() async {
@@ -409,19 +511,41 @@ Future<void> main() async {
   runApp(MyApp(component: app));
 }
 
+Widget profile(Component component, int id) => ProfileScreen(
+  key: ValueKey((component, id)),
+  component: component,
+  userId: UserId(id),
+);
+
 class _ProfileScreenState extends State<ProfileScreen> {
   late final scope = widget.component.bind<UserId>(widget.userId);
   late final viewModel = scope.resolve<ProfileViewModel>();
 
   @override
+  Widget build(BuildContext context) => Text('Profile #${viewModel.user.id}');
+
+  @override
   void dispose() {
-    scope.dispose();
+    unawaited(scope.dispose().catchError((Object error, StackTrace stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: stack),
+      );
+    }));
     super.dispose();
   }
 }
 ```
 
+Import `dart:async` for `unawaited`. A new key resets the screen's local
+state. Flutter can open the next profile while the old one is still closing.
+For an exclusive resource, have its owner await disposal before opening the
+next one. See the [Flutter example and widget tests](https://github.com/glynskyi/vicodin/tree/master/example/flutter).
+
 ## The rest of the API
+
+Import `package:vicodin/vicodin.dart` to bring the `AsyncResolution` and
+`AsyncRegistrations` extensions into scope. Argument and group lookups
+use a Vicodin component or the resolver supplied to a builder.
 
 ```dart
 app.tryResolve<Clock>(); // null when nothing is registered

@@ -70,7 +70,8 @@ final class Component implements Resolver {
   /// The singletons and scoped instances this component is building now.
   final Set<_Binding<Object>> _building = Set.identity();
   final List<(_Binding<Object>, Object)> _disposables = [];
-  bool _disposed = false;
+  DisposalPhase _phase = DisposalPhase.open;
+  bool get _disposed => _phase != DisposalPhase.open;
   Future<void>? _disposal;
 
   static Map<_Key, _Binding<Object>> _compose(
@@ -246,28 +247,27 @@ final class Component implements Resolver {
   /// settled. Calling it again builds only what is still missing.
   ///
   /// [timeout] limits the wait across all components. A [ReadyTimeoutException]
-  /// lists pending singletons and their unfinished dependencies. Builds keep
-  /// running and a later call can join them. Async scoped services and async
-  /// factories are only built on demand.
-  Future<void> ready({Duration? timeout}) {
-    final startup = _ready();
-    if (timeout == null) return startup;
-    return startup.timeout(
-      timeout,
-      onTimeout: () =>
-          throw ReadyTimeoutException._(timeout, _pendingStartup()),
-    );
-  }
-
-  Future<void> _ready() async {
+  /// lists pending singletons, their unfinished dependencies and failures
+  /// already observed by this call. Builds keep running and a later call
+  /// can join them. Async scoped services and factories stay lazy.
+  Future<void> ready({Duration? timeout}) async {
     _checkOpen();
-    (Object, StackTrace)? first;
-    await _warmUp(
-      _via,
-      (_, error, stackTrace) => first ??= (error, stackTrace),
-    );
-    if (first case (final error, final stackTrace)?) {
-      Error.throwWithStackTrace(error, stackTrace);
+    final failures = <ReadyFailure>[];
+    final startup = _warmUp(_via, (binding, depth, error, stack) {
+      failures.add(ReadyFailure._(binding.key, depth, error, stack));
+    });
+    if (timeout == null) {
+      await startup;
+    } else {
+      await startup.timeout(
+        timeout,
+        onTimeout: () =>
+            throw ReadyTimeoutException._(timeout, _pendingStartup(), failures),
+      );
+    }
+    if (failures.isNotEmpty) {
+      final first = failures.first;
+      Error.throwWithStackTrace(first.error, first.stackTrace);
     }
   }
 
@@ -276,10 +276,10 @@ final class Component implements Resolver {
   /// [onError] and completes when all builds have settled.
   Future<void> _warmUp(
     _Frame? via,
-    void Function(_Binding<Object> binding, Object error, StackTrace stackTrace)
-    onError,
-  ) async {
-    await _parent?._warmUp(via, onError);
+    void Function(_Binding<Object>, int, Object, StackTrace) onError, [
+    int depth = 0,
+  ]) async {
+    await _parent?._warmUp(via, onError, depth + 1);
     final path = via?.active;
     await Future.wait([
       for (final binding in _bindings.values)
@@ -288,7 +288,7 @@ final class Component implements Resolver {
           Future.sync(() => _launch(binding, path, this)).then<void>(
             (_) {},
             onError: (Object error, StackTrace stackTrace) =>
-                onError(binding, error, stackTrace),
+                onError(binding, depth, error, stackTrace),
           ),
     ]);
   }
@@ -311,9 +311,9 @@ final class Component implements Resolver {
   /// a factory may run several times as a dependency of other services.
   /// Use a fresh component and replace external resources with fakes.
   ///
-  /// [ValidationReport.skipped] lists [Registrar.factoryWith] registrations
-  /// missing an argument. Set [strict] to treat skips as failures or supply
-  /// a sample with [BoundScope.withBound].
+  /// [ValidationReport.skipped] lists synchronous and asynchronous
+  /// parameterized factories missing an argument. Set [strict] to treat
+  /// skips as failures or supply a sample with [BoundScope.withBound].
   ///
   /// Throws a [ResolutionError] that lists every registration that failed.
   Future<ValidationReport> validate({bool strict = false}) async {
@@ -325,7 +325,7 @@ final class Component implements Resolver {
       failures.add('  - ${_label(binding.key)}: $lines');
     }
 
-    await _warmUp(_via, (binding, error, _) => failed(binding, error));
+    await _warmUp(_via, (binding, _, error, _) => failed(binding, error));
     // Warm up scoped services before a synchronous consumer looks them up.
     final checks = [
       ...visible.whereType<_AsyncScoped<Object>>(),
@@ -337,13 +337,13 @@ final class Component implements Resolver {
         // The snapshot predates warm-up. Check the path to the owner again
         // in case this component or an ancestor was disposed while waiting.
         final (_, owner) = _find(binding.key)!;
-        if (binding is _Async<Object>) {
+        if (_lacksArgument(binding)) {
+          skipped.add(SkippedRegistration._(binding.key, binding.argument!));
+        } else if (binding is _Async<Object>) {
           final target = _asyncTarget(binding, owner);
           if (!target._instances.containsKey(binding)) {
             await target._launch(binding, _via, this);
           }
-        } else if (binding is _Factory<Object> && _lacksArgument(binding)) {
-          skipped.add(SkippedRegistration._(binding.key, binding.arg!));
         } else {
           _obtain(binding, owner, _via);
         }
@@ -363,6 +363,16 @@ final class Component implements Resolver {
     return ValidationReport._(visible.length - skipped.length, skipped);
   }
 
+  /// A snapshot of this component's cleanup, available even during disposal.
+  ///
+  /// Unlike [describe], this only inspects work owned by this component.
+  /// Reading it never starts disposal.
+  DisposalProgress get disposalProgress => DisposalProgress._(
+    _phase,
+    _pending.keys.map((binding) => binding.key),
+    _disposables.reversed.map((entry) => entry.$1.key),
+  );
+
   /// Releases everything this component has cached.
   ///
   /// Runs the `dispose` callbacks of the singletons and scoped instances
@@ -375,28 +385,43 @@ final class Component implements Resolver {
   ///
   /// Afterwards the component, and every child that needs it, throws a
   /// [ResolutionError] on use. Children are not disposed by this call.
-  /// Calling it again returns the same future.
+  /// Calls without a [timeout] return the same future.
+  ///
+  /// [timeout] limits only this caller's wait. A [DisposalTimeoutException]
+  /// describes the work still in progress. Cleanup continues in order.
+  /// Call `dispose()` again to await completion and observe any late failures.
   ///
   /// Do not await it from a `dispose` callback or an async builder of the same
   /// component: it waits for those to finish, so neither would ever complete.
-  Future<void> dispose() => _disposal ??= _dispose();
+  Future<void> dispose({Duration? timeout}) {
+    final disposal = _disposal ??= _dispose();
+    if (timeout == null) return disposal;
+    return disposal.timeout(
+      timeout,
+      onTimeout: () =>
+          throw DisposalTimeoutException._(timeout, disposalProgress),
+    );
+  }
 
   Future<void> _dispose() async {
-    _disposed = true;
+    _phase = DisposalPhase.waitingForBuilds;
     await Future.wait([
       for (final pending in _pending.values)
         pending.future.then<void>((_) {}, onError: (Object _) {}),
     ]);
+    _phase = DisposalPhase.disposing;
     final errors = <({Object error, StackTrace stackTrace})>[];
-    for (final (binding, instance) in _disposables.reversed) {
+    while (_disposables.isNotEmpty) {
+      final (binding, instance) = _disposables.last;
       try {
         await binding.disposeOf(instance);
       } catch (error, stackTrace) {
         errors.add((error: error, stackTrace: stackTrace));
       }
+      _disposables.removeLast();
     }
-    _disposables.clear();
     _instances.clear();
+    _phase = DisposalPhase.disposed;
     if (errors.isNotEmpty) throw DisposalError._(errors);
   }
 
@@ -411,51 +436,86 @@ final class Component implements Resolver {
     return found == null ? null : _obtain(found.$1, found.$2, via) as T;
   }
 
+  Component _withArgument<A extends Object>(A arg, _Frame? via) =>
+      Component._child(this, _Value<A>(_key<A>(null), arg), via, overlay: true);
+
   T _getWith<T extends Object, A extends Object>(
     A arg,
     Object? named,
     _Frame? via,
   ) {
-    final overlay = Component._child(
-      this,
-      _Value<A>(_key<A>(null), arg),
-      via,
-      overlay: true,
-    );
-    // For factoryWith<T, T>, the argument would hide the factory itself.
-    // Look up that target here, then let its builder read T from the overlay.
+    final overlay = _withArgument<A>(arg, via);
+    // For factories taking their own result type, the argument would hide
+    // the factory (or the error that an asynchronous lookup is required).
     if (T == A && named == null) {
       final target = _scope._find(_key<T>(null));
-      if (target case (_Factory<Object> binding, final owner)
-          when binding.arg == A) {
+      if (target case (final binding, final owner)
+          when binding.argument == A || binding is _AsyncFactory) {
         return overlay._obtain(binding, owner, via) as T;
       }
     }
     return overlay._get<T>(named, via);
   }
 
-  List<T> _getAll<T extends Object>(_Frame? via) {
+  FutureOr<T> _getWithAsync<T extends Object, A extends Object>(
+    A arg,
+    Object? named,
+    _Frame? via,
+  ) {
+    // Choose the target before introducing the argument. A T argument must
+    // not substitute for the target, even inside another parameterized call.
+    final key = _key<T>(named);
+    final source = T == A && named == null ? _scope : this;
+    final (binding, owner) = source._find(key) ?? (throw _missing(key, via));
+    final expected = binding.argument;
+    if (expected != null && expected != A) {
+      throw _failure(
+        '${_label(key)} takes an argument of type $expected, got $A.',
+        key,
+        via,
+        'Use resolveWithAsync<$T, $expected>(...).',
+      );
+    }
+    return _withArgument<A>(arg, via)._obtainAsync<T>(binding, owner, via);
+  }
+
+  List<(_Binding<Object>, Component)> _matches<T extends Object>() {
     _key<T>(null);
     return [
       for (final (binding, owner, _) in _visible())
-        if (binding.key.$1 == T && !_lacksArgument(binding))
-          _obtain(binding, owner, via) as T,
+        if (binding.key.$1 == T && !_lacksArgument(binding)) (binding, owner),
     ];
+  }
+
+  List<T> _getAll<T extends Object>(_Frame? via) {
+    final matches = _matches<T>();
+    // Reading an async registration synchronously only checks the cache.
+    // Do this first so a known async requirement cannot strand factory results.
+    for (final (binding, owner) in matches) {
+      if (binding is _Async<Object>) _obtain(binding, owner, via);
+    }
+    return [for (final (binding, _) in matches) _get<T>(binding.key.$2, via)];
   }
 
   Future<T> _getAsync<T extends Object>(Object? named, _Frame? via) =>
       Future<T>.sync(() {
         final key = _key<T>(named);
         final (binding, owner) = _find(key) ?? (throw _missing(key, via));
-        if (binding is! _Async<Object>) {
-          return _obtain(binding, owner, via) as T;
-        }
-        final target = _asyncTarget(binding, owner);
-        final instance = target._instances[binding];
-        return instance != null
-            ? instance as T
-            : target._launch(binding, via, this) as Future<T>;
+        return _obtainAsync<T>(binding, owner, via);
       });
+
+  FutureOr<T> _obtainAsync<T extends Object>(
+    _Binding<Object> binding,
+    Component owner,
+    _Frame? via,
+  ) {
+    if (binding is! _Async<Object>) return _obtain(binding, owner, via) as T;
+    final target = _asyncTarget(binding, owner);
+    final instance = target._instances[binding];
+    return instance != null
+        ? instance as T
+        : target._launch(binding, via, this) as Future<T>;
+  }
 
   Component _asyncTarget(_Async<Object> binding, Component owner) =>
       switch (binding) {
@@ -518,11 +578,13 @@ final class Component implements Resolver {
         _Factory() => _build(binding, via, this),
         _Scoped() => _scope._cached(binding, via, this),
         _Singleton() => owner._cached(binding, via, this),
-        _AsyncFactory() => throw _failure(
+        _AsyncFactory(:final arg) => throw _failure(
           '${_label(binding.key)} is an async factory.',
           binding.key,
           via,
-          'Use resolveAsync() on every request.',
+          arg == null
+              ? 'Use resolveAsync() on every request.'
+              : 'Use resolveWithAsync<${binding.key.$1}, $arg>(...).',
         ),
         _AsyncScoped() =>
           _scope._instances[binding] ??
@@ -558,15 +620,13 @@ final class Component implements Resolver {
     }
   }
 
-  /// Whether [binding] was registered with `factoryWith` and its argument is
-  /// not available from here.
+  /// Whether a parameterized factory lacks its required argument.
   bool _lacksArgument(_Binding<Object> binding) {
-    if (binding case _Factory(:final arg?)) {
-      final source = _find((arg, null))?.$1;
-      // Another factory that itself needs the same argument cannot supply it.
-      return source == null || (source is _Factory && source.arg == arg);
-    }
-    return false;
+    final arg = binding.argument;
+    if (arg == null) return false;
+    final source = _find((arg, null))?.$1;
+    // Another factory that itself needs the same argument cannot supply it.
+    return source == null || source.argument == arg;
   }
 
   Object _keep(_Binding<Object> binding, Object instance) {
@@ -579,11 +639,6 @@ final class Component implements Resolver {
   Object _build(_Sync<Object> binding, _Frame? via, Component requester) {
     final frame = _enter(binding, via, requester);
     try {
-      // An unnamed factoryWith<T, T> cannot supply its own argument.
-      if (binding case _Factory(:final arg?)
-          when binding.key == (arg, null) && _lacksArgument(binding)) {
-        throw _missing((arg, null), frame);
-      }
       return binding.create(frame);
     } finally {
       frame.finish();
@@ -607,7 +662,15 @@ final class Component implements Resolver {
             'or resolveWith().',
       );
     }
-    return _Frame(this, binding, via, requester);
+    final entered = _Frame(this, binding, via, requester);
+    // An unnamed factory with matching result and argument types cannot
+    // provide its own argument, whether it is synchronous or asynchronous.
+    if (binding.argument == binding.key.$1 &&
+        binding.key.$2 == null &&
+        _lacksArgument(binding)) {
+      throw _missing(binding.key, entered);
+    }
+    return entered;
   }
 
   /// Cached registrations share one build. Each factory invocation gets
@@ -669,13 +732,18 @@ final class Component implements Resolver {
         _qualifierHint(key),
   );
 
-  /// Applies when [key] is the argument of the `factoryWith` being built.
-  static String? _argumentHint(_Key key, _Frame? via) => switch (via?.binding) {
-    _Factory(key: final owner, :final arg?) when (arg, null) == key =>
-      '${_label(owner)} takes an argument. Resolve it with '
-          'resolveWith<${owner.$1}, $arg>(...).',
-    _ => null,
-  };
+  /// Applies when [key] is the argument of the factory being built.
+  static String? _argumentHint(_Key key, _Frame? via) {
+    final binding = via?.binding;
+    if (binding == null || key.$2 != null || binding.argument != key.$1) {
+      return null;
+    }
+    final method = binding is _AsyncFactory
+        ? 'resolveWithAsync'
+        : 'resolveWith';
+    return '${_label(binding.key)} takes an argument. Resolve it with '
+        '$method<${binding.key.$1}, ${binding.argument}>(...).';
+  }
 
   /// Applies when [key] was visible to whoever asked for [frame], but not to
   /// the component that caches it.

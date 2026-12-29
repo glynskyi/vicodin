@@ -13,6 +13,108 @@ class Request {}
 
 void main() {
   test(
+    'a deadline preserves failures, their owners and original traces',
+    () async {
+      final gate = Completer<Settings>();
+      final upstream = StateError('private database details');
+      final local = StateError('private request details');
+      final app = Component([
+        Module((r) {
+          r.singletonAsync<Database>((_) async => throw upstream, named: 'db');
+        }),
+      ]);
+      addTearDown(app.dispose);
+      final child = Component([
+        Module((r) {
+          r.singletonAsync<Database>((_) async => throw local, named: 'db');
+          r.singletonAsync<Settings>((_) => gate.future);
+        }),
+      ], parent: app);
+      addTearDown(child.dispose);
+      late ReadyTimeoutException snapshot;
+      try {
+        await child.ready(timeout: Duration.zero);
+        fail('Settings is still starting');
+      } on ReadyTimeoutException catch (error) {
+        snapshot = error;
+      } finally {
+        gate.completeError(StateError('too late'));
+      }
+      await child.dispose();
+      expect(snapshot.pending.single.type, Settings);
+      expect(snapshot.failures.map((f) => f.error), [upstream, local]);
+      expect(snapshot.failures.map((f) => f.depth), [1, 0]);
+      expect(snapshot.failures.first.type, Database);
+      expect(snapshot.failures.first.named, 'db');
+      expect(snapshot.failures.first.stackTrace.toString(), isNotEmpty);
+      expect(snapshot.toString(), contains('Database (named: db)'));
+      expect(snapshot.toString(), isNot(contains('private')));
+      expect(() => snapshot.failures.clear(), throwsUnsupportedError);
+    },
+  );
+
+  test('a retry joining pending work has its own failure snapshot', () async {
+    final gate = Completer<Database>();
+    final failure = StateError('first attempt');
+    var calls = 0;
+    final app = Component([
+      Module((r) {
+        r.singletonAsync<Settings>((c) async {
+          if (++calls == 1) throw failure;
+          return Settings();
+        });
+        r.singletonAsync<Database>((_) => gate.future);
+      }),
+    ]);
+    addTearDown(app.dispose);
+    try {
+      await expectLater(
+        app.ready(timeout: Duration.zero),
+        throwsA(
+          isA<ReadyTimeoutException>().having(
+            (e) => e.failures.single.error,
+            'first failure',
+            same(failure),
+          ),
+        ),
+      );
+      await expectLater(
+        app.ready(timeout: Duration.zero),
+        throwsA(
+          isA<ReadyTimeoutException>().having(
+            (e) => e.failures,
+            'current failures',
+            isEmpty,
+          ),
+        ),
+      );
+    } finally {
+      gate.complete(Database());
+    }
+    await app.ready();
+    expect(calls, 2);
+  });
+
+  test(
+    'without a timeout the first startup error still wins after all settle',
+    () async {
+      final first = StateError('first');
+      final second = Completer<Database>();
+      final app = Component([
+        Module((r) {
+          r.singletonAsync<Settings>((_) async => throw first);
+          r.singletonAsync<Database>((_) => second.future);
+        }),
+      ]);
+      addTearDown(app.dispose);
+      final done = expectLater(app.ready(), throwsA(same(first)));
+      await Future<void>.delayed(Duration.zero);
+      second.completeError(StateError('second'));
+      await done;
+    },
+  );
+
+  test(
     'describe is side-effect free, immutable and follows shadowing',
     () async {
       var builds = 0;

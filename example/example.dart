@@ -88,10 +88,12 @@ final appModule = Module((r) {
     (c) async => Handler(c(), c(), await c.resolveAsync<RequestLog>()),
   );
 
-  // A factory with a typed argument.
-  r.factoryWith<Greeting, GreetingArgs>(
-    (c, args) =>
-        Greeting(c(), '${args.formal ? 'Good day' : 'Hi'}, ${args.name}!'),
+  // A new greeting for each call, using the same scoped log as Handler.
+  r.factoryWithAsync<Greeting, GreetingArgs>(
+    (c, args) async => Greeting(
+      await c.resolveAsync<RequestLog>(),
+      '${args.formal ? 'Good day' : 'Hi'}, ${args.name}!',
+    ),
   );
 });
 
@@ -106,11 +108,10 @@ Future<void> main() async {
         app.withBound(request, (scope) async {
           final handler = await scope.resolveAsync<Handler>();
           final user = handler.handle();
-          // The async scoped log is now available synchronously to Greeting.
-          final greeting = scope.resolveWith<Greeting, GreetingArgs>((
-            name: user,
-            formal: false,
-          ));
+          final greeting = await scope.resolveWithAsync<Greeting, GreetingArgs>(
+            (name: user, formal: false),
+          );
+          assert(identical(handler.log, greeting.log));
           greeting.log.lines.add('greeted');
           return greeting.text;
         }); // Each log is flushed before the caller gets the result.
@@ -130,6 +131,9 @@ Future<void> main() async {
   } on ReadyTimeoutException catch (error) {
     for (final service in error.pending) {
       print(service);
+    }
+    for (final failure in error.failures) {
+      print('Failed to start $failure');
     }
     rethrow;
   } finally {

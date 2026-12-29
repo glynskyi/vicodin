@@ -18,6 +18,108 @@ class Session {
 class Request {}
 
 void main() {
+  test(
+    'a deadline drains late scoped builds and closes each result once',
+    () async {
+      final gate = Completer<Database>();
+      var closed = 0;
+      final parent = Component([
+        Module((r) {
+          r.scopedAsync<Database>(
+            (_) => gate.future,
+            named: 'db',
+            dispose: (_) => closed++,
+          );
+        }),
+      ]);
+      addTearDown(parent.dispose);
+      final child = Component([], parent: parent);
+      expect(child.disposalProgress.phase, DisposalPhase.open);
+      final build = child.resolveAsync<Database>(named: 'db');
+      final timed = child.dispose(timeout: Duration.zero);
+      final done = child.dispose();
+      expect(child.dispose(), same(done));
+      late DisposalProgress snapshot;
+      try {
+        await timed;
+        fail('The build is still pending');
+      } on DisposalTimeoutException catch (error) {
+        expect(error, isA<TimeoutException>());
+        expect(error.duration, Duration.zero);
+        snapshot = error.progress;
+        expect(snapshot.phase, DisposalPhase.waitingForBuilds);
+        expect(snapshot.current, isNull);
+        expect(snapshot.remaining, isEmpty);
+        expect(snapshot.pendingBuilds.single, (type: Database, named: 'db'));
+        expect(() => snapshot.pendingBuilds.clear(), throwsUnsupportedError);
+        expect(error.message, contains('Database (named: db)'));
+        expect(() => child.resolve<Database>(named: 'db'), throwsStateError);
+        expect(parent.disposalProgress.pendingBuilds, isEmpty);
+        expect(closed, 0);
+      } finally {
+        gate.complete(Database());
+      }
+      await build;
+      await done;
+      await child.dispose(timeout: Duration.zero);
+      expect(closed, 1);
+      expect(child.disposalProgress.phase, DisposalPhase.disposed);
+      expect(child.disposalProgress.pendingBuilds, isEmpty);
+      expect(snapshot.pendingBuilds, hasLength(1));
+    },
+  );
+
+  test('a bounded wait preserves disposal order and late errors', () async {
+    final log = <String>[];
+    final gate = Completer<void>();
+    final failure = StateError('late close');
+    final app = Component([
+      Module((r) {
+        r.singleton<Database>((_) => Database(), dispose: (_) => log.add('db'));
+        r.singleton<Cache>(
+          (c) => Cache(c()),
+          named: 'shared',
+          dispose: (_) async {
+            log.add('cache');
+            await gate.future;
+            throw failure;
+          },
+        );
+      }),
+    ]);
+    app.resolve<Cache>(named: 'shared');
+    late DisposalProgress snapshot;
+    try {
+      await app.dispose(timeout: Duration.zero);
+      fail('Cache is still closing');
+    } on DisposalTimeoutException catch (error) {
+      snapshot = error.progress;
+      expect(snapshot.phase, DisposalPhase.disposing);
+      expect(snapshot.current, (type: Cache, named: 'shared'));
+      expect(snapshot.remaining.map((r) => r.type), [Cache, Database]);
+      expect(() => snapshot.remaining.removeLast(), throwsUnsupportedError);
+      expect(app.disposalProgress.current, snapshot.current);
+      expect(app.describe, throwsStateError);
+      expect(log, ['cache']);
+    } finally {
+      gate.complete();
+    }
+    await expectLater(
+      app.dispose(),
+      throwsA(
+        isA<DisposalError>().having(
+          (error) => error.errors.single.error,
+          'late failure',
+          same(failure),
+        ),
+      ),
+    );
+    expect(app.disposalProgress.phase, DisposalPhase.disposed);
+    expect(app.disposalProgress.remaining, isEmpty);
+    expect(snapshot.remaining, hasLength(2));
+    expect(log, ['cache', 'db']);
+  });
+
   test('disposers run in reverse order of creation', () async {
     final log = <String>[];
     final app = Component([

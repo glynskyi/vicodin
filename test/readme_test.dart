@@ -54,7 +54,14 @@ class Transaction {
   bool closed = false;
 
   Future<String> report() async => request.path;
+  Future<Receipt> loadReceipt(int id) async => Receipt(this, id);
   void close() => closed = true;
+}
+
+class Receipt {
+  Receipt(this.transaction, this.id);
+  final Transaction transaction;
+  final int id;
 }
 
 extension on Database {
@@ -153,7 +160,7 @@ void main() {
   test('two requests share a database and each get a unit of work', () async {
     final app = Component([
       Module((r) {
-        r.singleton<Database>((c) => Database());
+        r.singleton<Database>((c) => Database(), dispose: (db) => db.close());
         r.scoped<UnitOfWork>((c) => UnitOfWork(c<Database>(), c<Request>()));
         r.factory<Handler>((c) => Handler(c<Request>(), c<UnitOfWork>()));
       }),
@@ -169,6 +176,86 @@ void main() {
     expect((a, b), ('/a', '/b'));
     expect(work.first, isNot(same(work.last)));
     expect(work.first.database, same(work.last.database));
+  });
+
+  test('async arguments share a transaction until the request ends', () async {
+    final app = Component([
+      Module((r) {
+        r.scopedAsync<Transaction>(
+          (c) async => Transaction(c()),
+          dispose: (tx) => tx.close(),
+        );
+        r.factoryWithAsync<Receipt, int>((c, id) async {
+          final tx = await c.resolveAsync<Transaction>();
+          return tx.loadReceipt(id);
+        });
+      }),
+    ]);
+    addTearDown(app.dispose);
+    late Transaction tx;
+    await app.withBound(Request('/receipts'), (request) async {
+      final (a, b) = await (
+        request.resolveWithAsync<Receipt, int>(1),
+        request.resolveWithAsync<Receipt, int>(2),
+      ).wait;
+      expect((a.id, b.id), (1, 2));
+      tx = a.transaction;
+      expect(tx, same(b.transaction));
+      expect(tx.closed, isFalse);
+    });
+    expect(tx.closed, isTrue);
+  });
+
+  test(
+    'validate warms scoped services that a fresh request must await',
+    () async {
+      final app = Component([
+        Module((r) {
+          r.scopedAsync<Database>(
+            (_) => Database.open('test'),
+            dispose: (db) => db.close(),
+          );
+          r.factory<UserRepository>((c) => UserRepository(c()));
+        }),
+      ]);
+      addTearDown(app.dispose);
+      await app.withScope((scope) async {
+        await scope.validate(strict: true);
+        expect(scope.resolve<UserRepository>().database.closed, isFalse);
+      });
+      await app.withScope((scope) async {
+        await scope.ready();
+        expect(() => scope.resolve<UserRepository>(), throwsStateError);
+        final db = await scope.resolveAsync<Database>();
+        expect(scope.resolve<UserRepository>().database, same(db));
+      });
+    },
+  );
+
+  test('override at the owner prevents startup of a real database', () async {
+    var started = 0;
+    final real = Module((r) {
+      r.singletonAsync<Database>((_) async {
+        started++;
+        return Database();
+      }, dispose: (db) => db.close());
+    });
+    final fake = FakeDatabase();
+    final app = Component([real]);
+    addTearDown(app.dispose);
+    await app.withBound<Database, void>(fake, (scope) async {
+      expect(scope.resolve<Database>(), same(fake));
+      await scope.validate(strict: true);
+      expect(started, 1);
+    });
+    final sandbox = Component(
+      [real],
+      overrides: [Module((r) => r.value<Database>(fake))],
+    );
+    addTearDown(sandbox.dispose);
+    await sandbox.validate(strict: true);
+    expect(started, 1);
+    expect(sandbox.resolve<Database>(), same(fake));
   });
 
   test('async scoped services and factories', () async {

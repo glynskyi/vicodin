@@ -27,6 +27,21 @@ jobs:
       - run: dart test
       - run: dart run example/example.dart
 
+  flutter:
+    name: Flutter example
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: example/flutter
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+
   quality:
     name: format, web, docs and score
     runs-on: ubuntu-latest
